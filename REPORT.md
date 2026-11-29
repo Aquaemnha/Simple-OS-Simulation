@@ -165,7 +165,7 @@ write 42 4 0               ← CPU tiếp tục ghi trong lúc DMA chạy
 read 4 0 9                 ← CPU tiếp tục đọc trong lúc DMA chạy
 ...
 copy_to_user 3 1 0 8192    ← Sao chép 8KB từ kernel(3) → user(1)
-read 1 2 9                 ← Đọc lại dữ liệu đã truyền qua DMA
+read 1 2 9                 ← Kiểm tra byte ngay trước dải DMA
 ...
 free 0
 free 1
@@ -399,84 +399,28 @@ bắt đầu và một độ dài cho mỗi dải.
 
 ### 4.3 Sơ đồ dịch địa chỉ 5 cấp
 
-```
- Địa chỉ ảo 64-bit (canonical form):
- ┌────────┬────────┬────────┬────────┬────────┬────────────┐
- │ Sign   │  PGD   │  P4D   │  PUD   │  PMD   │   PT       │ Offset │
- │ extend │ [56:48]│ [47:39]│ [38:30]│ [29:21]│  [20:12]   │ [11:0] │
- │ [63:57]│ 9 bit  │ 9 bit  │ 9 bit  │ 9 bit  │  9 bit     │ 12 bit │
- └────┬───┴────┬───┴────┬───┴────┬───┴────┬───┴────┬───────┴────┬───┘
-      │        │        │        │        │        │            │
-      │        v        v        v        v        v            │
-      │    ┌───────┐ ┌───────┐ ┌───────┐ ┌───────┐ ┌───────┐   │
-      │    │  PGD  │→│  P4D  │→│  PUD  │→│  PMD  │→│  PT   │   │
-      │    │ Table │ │ Table │ │ Table │ │ Table │ │ Table │   │
-      │    │ 512   │ │ 512   │ │ 512   │ │ 512   │ │ 512   │   │
-      │    │ entry │ │ entry │ │ entry │ │ entry │ │ entry │   │
-      │    │ 4KiB  │ │ 4KiB  │ │ 4KiB  │ │ 4KiB  │ │ 4KiB  │   │
-      │    └───────┘ └───────┘ └───────┘ └───────┘ └───┬───┘   │
-      │                                                 │       │
-      │          PTE format (leaf entry):               v       v
-      │    ┌─────┬─────┬──────┬──────────┬──────────┐    ┌────────────────┐
-      │    │ P   │ S   │ D/R  │ USRNUM   │   FPN    │    │ Frame * 4096   │
-      │    │[31] │[30] │[29:28]│ [27:16] │ [15:0]  │    │   + Offset     │
-      │    └─────┴─────┴──────┴──────────┴──────────┘    └────────────────┘
-      │     P=Present, S=Swapped, D=Dirty, R=Reserved
-      │     FPN: Frame Page Number (16 bit → max 65,536 frames → 256 MiB)
+| Bit của địa chỉ ảo | Vai trò |
+|-------------------|---------|
+| [63:57] | Lặp lại bit 56 để tạo địa chỉ canonical. |
+| [56:48] | Chỉ số mục PGD. |
+| [47:39] | Chỉ số mục P4D. |
+| [38:30] | Chỉ số mục PUD. |
+| [29:21] | Chỉ số mục PMD. |
+| [20:12] | Chỉ số mục PT. |
+| [11:0] | Độ dời trong trang 4 KiB. |
+
+```text
+Địa chỉ ảo → PGD → P4D → PUD → PMD → PT → PTE
+                                           ↓
+                      Số frame × 4096 + độ dời → địa chỉ RAM
 ```
 
-**Hiện thực hàm dịch địa chỉ (`mm64.c`):**
-
-```c
-/* Trích xuất 5 index từ địa chỉ ảo */
-int get_pd_from_address(addr_t address, addr_t *pgd, addr_t *p4d,
-                        addr_t *pud, addr_t *pmd, addr_t *pt)
-{
-    *pgd = (address >> 48) & 511;   /* PGD: bit [56:48] */
-    *p4d = (address >> 39) & 511;   /* P4D: bit [47:39] */
-    *pud = (address >> 30) & 511;   /* PUD: bit [38:30] */
-    *pmd = (address >> 21) & 511;   /* PMD: bit [29:21] */
-    *pt  = (address >> 12) & 511;   /* PT:  bit [20:12] */
-    return 0;
-}
-
-/* Dịch VA → PA: đi qua 5 cấp bảng phân trang */
-int mm64_translate(struct mm_struct *mm, struct memphy_struct *ram,
-                   addr_t address, addr_t *physical)
-{
-    mm->translations++;
-    entry = pte_get_entry(mm, address >> 12, NULL);  /* 5 lần walk */
-    if (!(entry & PAGING_PTE_PRESENT_MASK))
-        return -EFAULT;  /* Page fault */
-    frame = PAGING_PTE_FPN(entry);                   /* Lấy FPN 16-bit */
-    *physical = frame * 4096 + (address & 4095);     /* FPN * pagesize + offset */
-    return 0;
-}
-```
-
-**Hàm `pte_slot()` – tìm/tạo PTE entry qua 5 cấp:**
-
-```c
-static addr_t *pte_slot(struct mm_struct *mm, addr_t page, int create)
-{
-    /* Trích 5 index từ page number */
-    get_pd_from_pagenum(page, &indexes[0..4]);
-    
-    table = mm->pgd;  /* Bắt đầu từ PGD */
-    for (level = 0; level < 4; level++) {
-        mm->walk_reads++;  /* Đếm số lần đọc bảng phân trang */
-        if (table[indexes[level]] == 0) {
-            if (!create) return NULL;  /* Lazy: không tạo nếu chỉ đọc */
-            child = calloc(512, sizeof(addr_t));  /* Tạo bảng con 4KiB */
-            table[indexes[level]] = (uintptr_t) child;
-            mm->table_pages++;  /* Đếm số bảng đã tạo */
-        }
-        table = (addr_t*) table[indexes[level]];  /* Đi xuống cấp tiếp */
-    }
-    mm->walk_reads++;
-    return &table[indexes[4]];  /* Trả con trỏ đến leaf PTE */
-}
-```
+Mỗi bảng trong `src/mm64.c` có 512 mục. `pte_slot()` dùng các chỉ số
+để đi từ PGD đến PT, tăng `walk_reads` mỗi lần tra một mục. Nếu một
+bảng con còn thiếu, đường tạo ánh xạ cấp bảng tại chỗ, còn đường dịch
+địa chỉ dừng tìm. `mm64_translate()` kiểm tra địa chỉ canonical,
+kiểm tra bit present và swapped, lấy số frame từ 16 bit thấp của PTE
+rồi cộng độ dời. Hàm kiểm tra địa chỉ cuối cùng nằm trong RAM.
 
 ### 4.4 User/Kernel Space Separation
 
