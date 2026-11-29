@@ -76,7 +76,7 @@ path. It checks process isolation, user/kernel permissions, contiguous DMA
 spans, RAM exhaustion and CPU progress before the real model reports completion.
 The OS tests run process files on one or more CPUs, check copied bytes and
 completion counts, and inject thread-creation failures. `os_fault_tests` is a
-separate test executable. Section 8 of [REPORT.md](REPORT.md) lists the
+separate test executable. Section 7 of [REPORT.md](REPORT.md) lists the
 observed results for each supplied input configuration.
 
 ## DMA demo

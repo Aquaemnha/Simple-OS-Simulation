@@ -16,6 +16,8 @@
 
 ## Danh sách thành viên
 
+Mã nhóm ____________________
+
 | STT | MSSV | Họ và tên | Nhiệm vụ chính |
 |-----|------|-----------|-----------------|
 | 1 |  |  | Scheduler – MLQ |
@@ -34,11 +36,10 @@
 4. [Module Memory Management – MM64 5-Level Paging](#4-module-memory-management--mm64-5-level-paging)
 5. [Module DMA Co-processor – Cơ chế bất đồng bộ](#5-module-dma-co-processor--cơ-chế-bất-đồng-bộ)
 6. [Module Synchronization – Đồng bộ hóa tài nguyên](#6-module-synchronization--đồng-bộ-hóa-tài-nguyên)
-7. [Cấu trúc mã nguồn chi tiết](#7-cấu-trúc-mã-nguồn-chi-tiết)
-8. [Kết quả kiểm thử](#8-kết-quả-kiểm-thử)
-9. [Hướng dẫn biên dịch và chạy](#9-hướng-dẫn-biên-dịch-và-chạy)
-10. [Trả lời câu hỏi đề bài](#10-trả-lời-câu-hỏi-đề-bài)
-11. [Kết luận](#11-kết-luận)
+7. [Kết quả kiểm thử](#7-kết-quả-kiểm-thử)
+8. [Lệnh chạy demo](#8-lệnh-chạy-demo)
+9. [Trả lời câu hỏi đề bài](#9-trả-lời-câu-hỏi-đề-bài)
+10. [Tài liệu đối chiếu](#10-tài-liệu-đối-chiếu)
 
 ---
 
@@ -49,80 +50,26 @@
 Simple OS mô phỏng một hệ điều hành đa CPU trên user-space Linux, bao gồm:
 
 - **Scheduler** dùng Multi-Level Queue (MLQ) với 140 mức ưu tiên.
-- **Memory Manager** dùng bảng phân trang 5 cấp 64-bit (PGD → P4D → PUD → PMD → PT) với MacOS-style segregated VMA.
+- **Memory Manager** dùng bảng phân trang 5 cấp 64-bit (PGD → P4D → PUD → PMD → PT) và chia vùng user theo kích thước.
 - **DMA Co-processor** chạy trên mô hình phần cứng Verilator RTL, tương tác bất đồng bộ với CPU qua interrupt.
 - **System Bus** (`sysbus`) làm trung gian truy cập RAM giữa CPU và DMA.
 - **Timer** đồng bộ các CPU và loader theo time slot.
 - **Syscall table** xử lý các system call liên quan đến bộ nhớ và DMA.
 
-### 1.2 Sơ đồ kiến trúc tổng thể
+### 1.2 Luồng chạy của mô phỏng
 
-```mermaid
-flowchart TD
-    CONFIG["input/ config file\n(os_dma, os_1_singleCPU_mlq_paging, ...)"] --> MAIN["main() — os.c\nĐọc config, khởi tạo RAM/SWAP/Scheduler/DMA"]
-    MAIN --> TIMER["Timer Thread\n(timer.c)\nĐếm time slot, đồng bộ CPU và loader"]
-    MAIN --> LOADER["Loader Thread\n(os.c → loader.c)\nNạp process theo thời điểm"]
-    MAIN --> CPU0["CPU 0 Thread\n(os.c → cpu.c)\nThực thi instruction"]
-    MAIN --> CPU1["CPU N Thread\n(os.c → cpu.c)"]
-    MAIN --> DMA_INIT["dma_start_with_notify()\nKhởi tạo DMA Worker Thread"]
-
-    LOADER --> |"add_proc()"| SCHED["Scheduler — sched.c\nMLQ 140 hàng đợi\nqueue_lock mutex"]
-    CPU0 --> |"get_proc()"| SCHED
-    CPU1 --> |"get_proc()"| SCHED
-    CPU0 --> |"put_proc()"| SCHED
-
-    CPU0 --> |"run() — cpu.c"| INST["Instruction Execution\nCALC, ALLOC, FREE, READ, WRITE\nKMALLOC, COPY_FROM/TO_USER\nDMA_MEMCPY, SYSCALL"]
-
-    INST --> |"liballoc/libfree/libread/libwrite"| SYSCALL["Syscall Layer\nsyscall.c → sys_mem.c\nmmvm_lock mutex"]
-    SYSCALL --> MM["Memory Manager\nlibmem.c + mm64.c + mm-vm.c\n5-level paging, VMA"]
-    MM --> MEMPHY["Physical Memory\nmm-memphy.c\nFrame list (free/used)"]
-    MEMPHY --> SYSBUS["System Bus — sysbus.c\nmemory_lock mutex\nCPU read/write + DMA reserve"]
-
-    INST --> |"libmem_dma_memcpy()"| SYS_DMA["sys_dma.c\nDịch VA→bus addr\ndma_submit()"]
-    SYS_DMA --> DMA["DMA Engine — dma.c\nchannel_lock mutex\nWorker thread"]
-    DMA --> VERILATOR["Verilator RTL Model\ndpi_rtl.cpp\nVdma_top (SystemVerilog)"]
-    VERILATOR --> SYSBUS
-    VERILATOR -.->|"dma_done_callback()"| DMA
-    DMA -.->|"SIGUSR1 sau khi công bố kết quả"| CPU0
-    CPU0 --> |"handle_dma_interrupt()"| IRQ["Interrupt Handler\nDọn kết quả DMA\nIn thống kê"]
+```text
+input/ → main → loader → hàng đợi MLQ → CPU
+CPU → syscall bộ nhớ → tra PID → MMU → RAM
+CPU → syscall DMA → MMU lấy địa chỉ bus → DMA worker → model Verilator → RAM
+                  CPU nhận kết quả ← SIGUSR1 ← worker ← ch_done
 ```
 
-### 1.3 Luồng hoạt động chi tiết
-
-**Bước 1 – Khởi tạo (`main()` trong `os.c`):**
-1. Đọc file cấu hình từ `input/<tên_config>` → xác định time_slice, số CPU, số process, kích thước RAM và 4 swap device.
-2. Gọi `init_memphy()` khởi tạo RAM vật lý (mảng byte + danh sách frame rời).
-3. Gọi `init_memphy()` cho tối đa 4 swap device.
-4. Gọi `init_mm()` khởi tạo kernel `mm_struct` (bảng phân trang kernel, VMA kernel).
-5. Gọi `sysbus_bind_ram()` gắn RAM vào system bus.
-6. Cài handler `SIGUSR1` và truyền hàm thông báo của OS vào `dma_start_with_notify()`.
-7. Gọi `init_scheduler()` khởi tạo 140 hàng đợi MLQ.
-8. Tạo `attach_event()` cho mỗi CPU thread và loader thread → đăng ký với timer.
-9. Gọi `start_timer()` → bắt đầu đếm time slot.
-
-**Bước 2 – Nạp process (`loader_routine()`):**
-1. Duyệt qua mảng `launches[]`, chờ đến `current_time() >= launches[i].time`.
-2. Gọi `calloc()` cấp phát `mm_struct` cho process.
-3. Gọi `init_mm()` → tạo PGD (512 entry), gắn kernel P4D (PGD[511] chung), tạo 3 VMA user (Small/Medium/Large).
-4. Gọi `mm_register_process()` → thêm vào linked list `krnl->processes`.
-5. Gọi `add_proc()` → đưa vào hàng đợi MLQ theo priority.
-
-**Bước 3 – Thực thi process (`cpu_routine()`):**
-1. Vòng lặp chính:
-   - Nếu `atomic_exchange(&dma_irq_pending, 0)` báo có `SIGUSR1`, gọi `handle_dma_interrupt()` ở ranh giới instruction (bottom half).
-   - Nếu process đã thực thi hết code, giải phóng sau khi kernel đã lấy kết quả DMA của PID đó.
-   - Nếu hết time slice → `requeue_process()` (đưa lại vào MLQ).
-   - Nếu không có process → `get_proc()` lấy process mới.
-   - Gọi `run()` thực thi 1 instruction.
-   - Gọi `next_slot()` chờ timer tick.
-2. CPU dừng khi loader đã nạp xong và CPU không lấy được tiến trình để chạy.
-
-**Bước 4 – Dọn dẹp:**
-1. Gọi `dma_shutdown()` → chờ DMA worker thread kết thúc.
-2. Gọi `handle_dma_interrupt()` lần cuối.
-3. Gọi `stop_timer()`.
-4. Giải phóng toàn bộ process còn lại trong registry.
-5. Giải phóng RAM, swap, scheduler.
+`main()` cài handler `SIGUSR1`, đọc cấu hình rồi khởi tạo RAM, SWAP,
+bảng trang kernel và DMA. Loader đưa tiến trình vào MLQ khi đến slot
+đã định. Các CPU lấy tiến trình từ MLQ, thực thi lệnh và chờ slot kế
+tiếp qua timer. Sau khi các luồng CPU và loader kết thúc, `main()` dừng
+DMA và thu hồi tài nguyên.
 
 ---
 
@@ -190,7 +137,7 @@ Mỗi instruction có dạng: `<opcode> [arg0] [arg1] [arg2] [arg3]`
 | Opcode | Số arg | Ý nghĩa | Ví dụ |
 |--------|--------|---------|-------|
 | `calc` | 0 | Mô phỏng một lệnh tính toán | `calc` |
-| `alloc` | 2 | Cấp phát `arg0` bytes vào symbol register `arg1`. VMA tự động chọn theo kích thước (MacOS-style) | `alloc 8192 0` |
+| `alloc` | 2 | Cấp phát `arg0` bytes vào symbol register `arg1`. VMA được chọn theo kích thước | `alloc 8192 0` |
 | `free` | 1 | Giải phóng vùng nhớ tại symbol `arg0` | `free 0` |
 | `read` | 3 | Đọc 1 byte từ region `arg0` offset `arg1`, lưu vào register `arg2` | `read 4 0 9` |
 | `write` | 3 | Ghi byte `arg0` vào region `arg1` offset `arg2` | `write 42 4 0` |
@@ -338,7 +285,7 @@ xử lý. Trong thời gian đó, scheduler có thể cấp CPU cho tiến trìn
 
 ### 3.6 Gantt của `./os sched_0`
 
-Lần chạy WSL2 ở mục 8 dùng một CPU và time slice bằng 2. Log nạp PID 1 và 2
+Lần chạy WSL2 ở mục 7 dùng một CPU và time slice bằng 2. Log nạp PID 1 và 2
 vào hàng ưu tiên 4, PID 3 và 4 vào hàng ưu tiên 0. Khoảng `[a,b)` gồm các
 slot từ `a` đến `b−1`. Số trong ô là PID chạy ở khoảng đó.
 
@@ -377,7 +324,7 @@ Hệ thống bộ nhớ gồm 3 tầng:
 ┌──────────────────────────────────────────────────────────────┐
 │  Tầng 1: Syscall Layer (sys_mem.c)                           │
 │  - Nhận request từ user (ALLOC, FREE, READ, WRITE, ...)     │
-│  - Phân loại VMA theo kích thước (MacOS-style)               │
+│  - Phân loại VMA theo kích thước                            │
 │  - Gọi xuống tầng MM qua __alloc(), __free(), __read(), ... │
 ├──────────────────────────────────────────────────────────────┤
 │  Tầng 2: Memory Manager (libmem.c + mm64.c + mm-vm.c)       │
@@ -392,9 +339,11 @@ Hệ thống bộ nhớ gồm 3 tầng:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-### 4.2 MacOS-style Segregated VMA Layout
+### 4.2 Chia vùng nhớ theo kích thước
 
-Theo cách tổ chức vùng nhớ thảo luận ở §2.2.1, tr. 15 và phụ lục tr. 31, bản mô phỏng chọn ba VMA user theo kích thước vùng cấp phát.
+Đề §2.2.1 khuyến khích chia vùng user thành vùng nhỏ, vừa và lớn,
+theo cách tổ chức trình bày trong phụ lục tr. 31. Bản này chọn mốc
+1 KiB và 4 KiB. Mốc thứ hai bằng kích thước một trang MM64.
 
 ```
  User Virtual Address Space (0x0 → 0x00ffffffffffffff):
@@ -410,7 +359,7 @@ Theo cách tổ chức vùng nhớ thảo luận ở §2.2.1, tr. 15 và phụ l
  ├─────────────────────────────────────────────────────────────┤
  │ VMA 2 — LARGE OBJECTS (> 4096 bytes)                        │
  │ Base: 0x0000000400000000                                    │
- │ Dùng cho: mảng lớn, DMA source/dest buffer                  │
+ │ Dùng cho: các vùng user lớn hơn một trang                   │
  └─────────────────────────────────────────────────────────────┘
 
  Kernel Virtual Address Space (0xffff800000000000+):
@@ -425,7 +374,6 @@ Theo cách tổ chức vùng nhớ thảo luận ở §2.2.1, tr. 15 và phụ l
 
 ```c
 case SYSMEM_ALLOC_OP:
-    /* Phân loại MacOS-style theo kích thước: */
     status = __alloc(caller,
                      regs->a3 <= 1024   ? 0    /* VMA 0: Small  */
                      : regs->a3 <= 4096 ? 1    /* VMA 1: Medium */
@@ -443,12 +391,11 @@ const addr_t bases[] = { 0x100000000ULL,   /* VMA 0: Small  */
 /* User:   3 VMA tại bases[0], bases[1], bases[2] */
 ```
 
-**Lợi ích thiết kế MacOS-style:**
-
-1. **Dùng chung các trang đã cấp:** Nhiều vùng nhỏ trong cùng VMA có thể nằm trong một trang; trang cuối của VMA vẫn có thể thừa byte.
-2. **Tối ưu cho DMA:** Large objects (VMA 2) thường là DMA buffer. Kernel buffer dùng contiguous allocation (`mm64_map_contiguous()`) để DMA engine có thể truy cập dải RAM liên tục.
-3. **Free-list riêng mỗi VMA:** `get_free_vmrg_area()` tìm vùng trống bằng first-fit trong VMA tương ứng → chỉ tìm trong VMA đã chọn.
-4. **Không xung đột VMA:** `validate_overlap_vm_area()` kiểm tra không có VMA nào chồng lấn.
+Mỗi VMA có danh sách vùng trống riêng. `get_free_vmrg_area()` tìm vùng
+trống vừa đầu tiên trong VMA đã chọn. Nhiều vùng nhỏ trong cùng VMA
+có thể dùng chung một trang. Trong demo DMA, `kmalloc` lấy các frame
+liên tiếp cho hai buffer kernel để thiết bị nhận một địa chỉ bus
+bắt đầu và một độ dài cho mỗi dải.
 
 ### 4.3 Sơ đồ dịch địa chỉ 5 cấp
 
@@ -593,7 +540,7 @@ chứa được địa chỉ bus đầu dải và số byte cần sao chép.
 tra qua `pte_slot()` (`walk_reads`) và dung lượng bảng của PID
 (`table_bytes`). `walk_reads` gồm cả lần tra mục trong các thao tác quản
 lý ánh xạ. `table_bytes` bằng số bảng còn cấp nhân 4096 byte, tính cả PGD
-của PID và loại phần nhánh kernel được chia sẻ. Số đo `os_dma` ở mục 8
+của PID và loại phần nhánh kernel được chia sẻ. Số đo `os_dma` ở mục 7
 là 16.406 lần dịch, 82.074 lần tra mục và 28.672 byte, tương ứng bảy bảng.
 
 ---
@@ -648,7 +595,7 @@ nhận ngắt mô phỏng qua `SIGUSR1` từ sự kiện `ch_done`.
 Khi lệnh cần vùng đang bị DMA giữ, CPU trả tiến trình vào hàng và thử lại
 lệnh ở lần được điều phối tiếp theo. `channel_lock` bảo vệ các lần đổi
 trạng thái và kết quả. `memory_lock` bảo vệ thao tác RAM và dải được giữ.
-Worker nhả `channel_lock` trong lúc clock mô hình. Mục 8 ghi số lệnh CPU
+Worker nhả `channel_lock` trong lúc clock mô hình. Mục 7 ghi số lệnh CPU
 thực tế hoàn thành từ lúc worker chạy đến cạnh `ch_done`.
 
 ---
@@ -665,68 +612,16 @@ thực tế hoàn thành từ lúc worker chạy đến cạnh `ch_done`.
 | `channel_lock` | `src/dma.c` | Static | `pthread_mutex_t` | DMA descriptor (`request`), trạng thái channel (`state`), cờ `started`/`stopping`/`ready`, condition variable `channel_changed` |
 | `timer_lock` | `src/timer.c` | Static | `pthread_mutex_t` | Global tick counter (`ticks`), event list, condition variable `changed` |
 
-### 6.2 Phân tích race condition chi tiết
+### 6.2 Hai trường hợp cần đồng bộ
 
-**RC1: Nhiều CPU tranh nhau dispatch process**
+Khi hai CPU lấy tiến trình cùng lúc, `queue_lock` bảo vệ cả thao tác lấy
+PCB ra khỏi hàng đợi lẫn đánh dấu PCB đang chạy. Loader cũng dùng khóa
+này khi thêm PCB mới. Ví dụ về việc chạy trùng PCB nằm ở câu cuối mục 9.
 
-```
-Nếu KHÔNG có queue_lock:
-  CPU 0: empty(mlq[3])? → NO → dequeue → lấy process P1
-  CPU 1: empty(mlq[3])? → NO → dequeue → LẤY CÙNG P1 ← BUG!
-
-Với queue_lock:
-  CPU 0: lock → dequeue P1 → unlock
-  CPU 1: lock → dequeue P2 (hoặc NULL) → unlock    ← ĐÚNG
-```
-
-**RC2: Loader thêm process trong khi CPU đang get_proc()**
-
-```
-Nếu KHÔNG đồng bộ:
-  Loader: add_proc(P5) → enqueue(mlq[2], P5)
-  CPU 0:  đang duyệt mlq[2] → size thay đổi giữa chừng ← BUG!
-
-Với queue_lock: Cả add_proc() và get_proc() đều lock → serialized.
-```
-
-**RC3: CPU đọc RAM trong vùng DMA destination**
-
-```
-Nếu KHÔNG kiểm tra:
-  DMA worker: đang ghi RAM[0x1000..0x1FFF]
-  CPU 0: sysbus_cpu_read(RAM, 0x1500) → đọc dữ liệu không nhất quán ← BUG!
-
-Với memory_lock + overlaps():
-  CPU 0: lock → overlaps(0x1500, 1, dma_dst, dma_len)? → YES → return -EBUSY
-  → CPU retry ở slot sau (put_proc → requeue).
-```
-
-**RC4: DMA callback cập nhật trạng thái trước khi gửi SIGUSR1**
-
-```
-Nếu KHÔNG có channel_lock:
-  Worker: request.interrupts++ (đang ghi)
-  CPU:    bottom half gọi dma_take_completion() → đọc request → dữ liệu torn read ← BUG!
-
-Với channel_lock:
-  Worker: lock → interrupts++ → unlock
-  Worker: cập nhật request + state=COMPLETE → unlock → gửi SIGUSR1
-  CPU:    handler chỉ đặt cờ; bottom half lock → đọc result → state=IDLE → unlock  ← ĐÚNG
-```
-
-Signal handler chỉ dùng atomic store; không gọi `channel_lock`, tránh deadlock nếu signal ngắt một CPU thread đang giữ lock.
-
-**RC5: Free frame đang bị DMA dùng**
-
-```
-Nếu KHÔNG kiểm tra:
-  Process P1 kết thúc → free_pcb_memph → MEMPHY_put_freefp(frame 42)
-  DMA đang đọc frame 42 → data corruption ← BUG!
-
-Với sysbus_range_pinned():
-  MEMPHY_put_freefp → sysbus_range_pinned(ram, 42*4096, 4096)?
-  → YES (frame 42 nằm trong dải DMA) → return -EBUSY ← ĐÚNG
-```
+DMA ghi lần lượt các từ vào dải đích. Nếu CPU đọc giữa chừng, các byte
+đầu có thể đã đổi còn các byte sau vẫn giữ dữ liệu cũ. Trong lúc dải
+đang được giữ cho DMA, `sysbus_cpu_read()` trả `-EBUSY` nếu CPU đọc dải
+đích. CPU giữ nguyên PC và thử lại lệnh khi tiến trình được cấp CPU.
 
 ### 6.3 Thứ tự lấy lock
 
@@ -755,31 +650,13 @@ mô hình có clock riêng.
 
 ---
 
-## 7. Cấu trúc mã nguồn chi tiết
 
-| Phần | Tệp |
-|------|-----|
-| Khởi tạo, nạp tiến trình và CPU | `src/os.c`, `src/loader.c`, `src/cpu.c` |
-| MLQ, hàng đợi và time slot | `src/sched.c`, `src/queue.c`, `src/timer.c` |
-| VMA, bảng trang và RAM | `src/libmem.c`, `src/mm-vm.c`, `src/mm64.c`, `src/mm-memphy.c` |
-| Syscall và truyền PID | `src/libstd.c`, `src/syscall.c`, `src/syscall.tbl`, `src/sys_mem.c`, `src/sys_dma.c` |
-| Liệt kê syscall và ví dụ §1.6.3 | `src/sys_listsyscall.c`, `src/sys_xxxhandler.c` |
-| DMA và bus dùng chung | `src/dma.c`, `src/dpi_rtl.cpp`, `src/sysbus.c`, model `Vdma_top*` của đề |
-
-PCB trong `include/common.h` giữ PID, PC, mã lệnh, độ ưu tiên và 30 ô
-thanh ghi để chứa dữ liệu hoặc địa chỉ vùng. Kernel có danh sách PCB theo
-PID, bảng trang kernel, các thiết bị nhớ và các hàng đợi của scheduler.
-Danh sách `running_list` theo dõi PCB đã giao cho CPU. Hàng được chọn từ
-`mlq_ready_queue[]`.
-
----
-
-## 8. Kết quả kiểm thử
+## 7. Kết quả kiểm thử
 
 Chạy trên Ubuntu 24.04.5 LTS (WSL2), kernel
 `6.18.58.1-microsoft-standard-WSL2`, GCC 13.3.0 và Verilator 5.020.
 
-### 8.1 Kiểm thử chức năng
+### 7.1 Kiểm thử chức năng
 
 | Lệnh | Kết quả quan sát |
 |------|------------------|
@@ -795,7 +672,7 @@ Bộ đếm lệnh CPU trong DMA chỉ tăng với các lệnh hoàn thành khi 
 đang chạy và chưa nhận `ch_done`. Số lệnh và số vòng của test phụ thuộc
 vào cách Linux điều phối các luồng giữa các lần chạy.
 
-### 8.2 Bộ cấu hình `input/`
+### 7.2 Bộ cấu hình `input/`
 
 | Cấu hình | Exit | Kết quả |
 |----------|-----:|---------|
@@ -815,7 +692,7 @@ gốc khi chạy với trang 4 KiB, kiểm tra biên vùng và các luồng ch�
 thời. Điều này cũng giải thích vì sao tăng RAM chỉ giúp trường hợp thiếu
 frame.
 
-### 8.3 Kết quả `./os os_dma`
+### 7.3 Kết quả `./os os_dma`
 
 Các dòng dưới đây được trích từ một lần chạy WSL2.
 
@@ -837,78 +714,26 @@ dải, offset 2 và 4103, giữ giá trị 0 ở vùng đích. Giá trị 201 v�
 
 ---
 
-## 9. Hướng dẫn biên dịch và chạy
+## 8. Lệnh chạy demo
 
-### 9.1 Yêu cầu hệ thống
+Từ thư mục chứa `Makefile`, chạy trên Linux hoặc WSL2.
 
-| Thành phần | Yêu cầu |
-|-----------|---------|
-| OS | Linux hoặc WSL2 |
-| Compiler | GCC (C11), G++ (C++17) |
-| Verilator | 5.020, phiên bản dùng để build và test |
-| GNU Make | 4.x |
-| Python 3 | 3.10+ (cho integration tests) |
-| pthread | POSIX threads (có sẵn trên Linux) |
-
-### 9.2 Biên dịch
-
-```bash
-# Build tất cả: OS binary + DMA testbench
-make all
-# hoặc:
+```sh
 make os dma
-
-# Build riêng từng thành phần:
-make os            # Chỉ build OS binary
-make dma           # Chỉ build DMA testbench
-
-# Build và chạy test:
-make dma-tests         # DMA hardware descriptor test
-make dma-cpu-tests     # DMA async proof test
-make runtime-tests     # Scheduler + timer test
-make os-fault-tests    # Thread failure handling test
-
-# Clean:
-make clean
+./os sched_0
+./os os_sc
+./os os_dma
 ```
 
-### 9.3 Chạy chương trình
-
-```bash
-./os <tên_file_cấu_hình>
-```
-
-Tên file là tên file nằm trong thư mục `input/`, **không cần đường dẫn**.
-
-### 9.4 Input dùng khi demo
-
-`./os sched_0` cho Gantt single CPU, `./os os_dma` cho luồng DMA và
-đọc lại dữ liệu, `./os os_sc` cho ví dụ đăng ký syscall trong §1.6.3.
-Mục 8.2 ghi kết quả cho các cấu hình còn lại.
-
-### 9.5 Chạy test suite
-
-```bash
-# C test suites (build + chạy):
-make dma-tests dma-cpu-tests runtime-tests
-make os-fault-tests
-
-# DMA standalone testbench:
-./dma_testbench
-
-# Python integration tests:
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-
-# Chạy với VCD trace (xem waveform DMA):
-DMA_TRACE=dma.vcd ./os os_dma
-# Mở file dma.vcd bằng GTKWave để xem tín hiệu phần cứng.
-```
+`sched_0` cho log Gantt, `os_sc` chạy ví dụ syscall ở §1.6.3 của đề,
+và `os_dma` in kết quả DMA và số liệu MMU. Các lệnh
+kiểm thử nằm cùng bảng kết quả ở mục 7 và trong [README.md](README.md).
 
 ---
 
-## 10. Trả lời câu hỏi đề bài
+## 9. Trả lời câu hỏi đề bài
 
-### 10.1 Giao diện syscall chung (§1.6.2, tr. 9)
+### 9.1 Giao diện syscall chung (§1.6.2, tr. 9)
 
 Một điểm vào thống nhất giúp chương trình gọi các thao tác theo cùng
 quy ước tham số và mã lỗi. Kernel gom phần tra syscall, kiểm tra đầu vào
@@ -920,7 +745,7 @@ hành vi riêng khi giao diện chung không diễn đạt hết khả năng c�
 bị. Giao diện nhiều thao tác chuyên biệt có thể thuận lợi cho tối ưu
 thiết bị và khó thay thế hơn khi đổi hệ thống.
 
-### 10.2 Syscall chạy quá lâu (§1.6.3, tr. 11)
+### 9.2 Syscall chạy quá lâu (§1.6.3, tr. 11)
 
 OS có thể theo dõi thời gian bằng timer. Khi syscall chờ I/O, kernel có
 thể cho tiến trình chờ sự kiện, chạy tiến trình khác và đánh thức tiến
@@ -931,7 +756,7 @@ chung có thể để lại trạng thái dở dang. Trong mô phỏng này, tim
 slot không ngắt giữa syscall C. DMA gửi việc sang worker, và wrapper
 có giới hạn số nhịp của riêng lần truyền.
 
-### 10.3 Lợi ích của các chính sách MLQ (§2.1, tr. 13)
+### 9.3 Lợi ích của các chính sách MLQ (§2.1, tr. 13)
 
 Hàng riêng tách tiến trình theo ưu tiên. Ưu tiên có số nhỏ được quota
 lớn hơn. Quota hữu hạn và đi vòng qua các hàng tạo cơ hội cho cả hàng
@@ -940,7 +765,7 @@ phân thời gian CPU cho các tiến trình cùng ưu tiên. Time slice nhỏ
 giúp chuyển lượt sớm nhưng tạo thêm lần điều phối. Time slice lớn giảm
 số lần điều phối và có thể tăng thời gian chờ của tiến trình đến sau.
 
-### 10.4 Kết hợp phân vùng logic và phân trang (§2.2.1, tr. 17)
+### 9.4 Kết hợp phân vùng logic và phân trang (§2.2.1, tr. 17)
 
 Phân vùng theo chức năng hoặc kích thước giúp đặt chính sách quản lý
 và kiểm tra biên cho từng nhóm dữ liệu. Từng vùng có một dải ảo liên
@@ -949,7 +774,7 @@ Nhờ vậy, ứng dụng giữ được cấu trúc logic của các vùng và 
 phụ thuộc vào một khối vật lý lớn. Phân trang thuần túy xử lý ánh xạ
 theo kích thước trang; VMA bổ sung thông tin từng vùng và cách cấp phát.
 
-### 10.5 Lợi ích khi mở rộng bảng trang lên N cấp (§2.2.3, tr. 18)
+### 9.5 Lợi ích khi mở rộng bảng trang lên N cấp (§2.2.3, tr. 18)
 
 Nhiều cấp cho phép chỉ tạo bảng con ở phần không gian địa chỉ đang được
 ánh xạ. Nếu dùng bảng phẳng cho toàn bộ 57 bit với trang 4 KiB và mỗi
@@ -957,7 +782,7 @@ mục 8 byte thì cần `2^(57−12) × 8 = 256 TiB`. Mỗi bảng của MM64 hi
 có 512 mục và tốn 4 KiB. Đổi lại, một lần dịch cần tra tối đa năm cấp
 và vùng ánh xạ phân tán có thể làm tăng số bảng trung gian.
 
-### 10.6 Phân trang và cấp phát liên tục (§2.2.4, tr. 19)
+### 9.6 Phân trang và cấp phát liên tục (§2.2.4, tr. 19)
 
 Cấp phát liên tục dễ tính địa chỉ vật lý từ địa chỉ đầu và phù hợp với
 descriptor DMA tuyến tính. Khi bộ nhớ có nhiều lỗ rải rác, tổng chỗ
@@ -967,7 +792,7 @@ phí là bảng trang, số lần dịch và phần còn thừa trong trang cu�
 này dùng phân trang cho user, đồng thời giữ khả năng cấp phát RAM liên
 tục cho buffer kernel.
 
-### 10.7 Điều gì xảy ra nếu thiếu đồng bộ? (§2.4, tr. 25)
+### 9.7 Điều gì xảy ra nếu thiếu đồng bộ? (§2.4, tr. 25)
 
 Hai CPU có thể cùng thấy hàng đợi có PID 5 và cùng lấy PCB của PID 5.
 Khi cùng sửa PC của nó, cả hai có thể chạy trùng một lệnh hoặc làm mất
@@ -976,13 +801,8 @@ chạy. Với DMA, một mutex cho từng thao tác RAM cũng chưa đủ để 
 toàn bộ dải đã chép xong. Reservation chặn CPU đọc dải đích đang chép
 và chặn ghi vào cả hai dải đến khi DMA kết thúc.
 
-## 11. Kết luận
+## 10. Tài liệu đối chiếu
 
-Kết quả Linux xác nhận MLQ hoạt động theo lượt, các syscall của bài đi
-qua PID và MMU năm cấp, dữ liệu được chép qua model DMA trong lúc CPU
-tiếp tục chạy. Phần thay trang khi đầy RAM phụ thuộc phạm vi giảng viên
-giao. Tiêu chí và hành vi từng cấu hình mẫu được ghi ở mục 8.2.
-
-Tài liệu đối chiếu gồm đề `hk261_ossim_demacOprx` §§1.6, 2 và 3, slide
-Chương 1 về interrupt và DMA, Chương 2 về system call, Chương 5 về lập
-lịch, Chương 6 về đồng bộ và Chương 8–9 về quản lý bộ nhớ.
+- Đề `hk261_ossim_demacOprx`, §1.6 về syscall, §2 về các module và §3 về yêu cầu nộp.
+- Slide Chương 1 về I/O và ngắt, Chương 2 về syscall, Chương 4 về signal, Chương 5 về lập lịch.
+- Slide Chương 6 về đồng bộ, Chương 8 về phân trang và Chương 9 về bộ nhớ ảo.
