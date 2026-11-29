@@ -134,7 +134,7 @@ main (void)
   kernel.dma_map_buffers = mm_dma_map_buffers;
   assert (_syscall (&kernel, 999, SYS_DMA_MEMCPY, &regs) == -ESRCH);
   assert (libmem_dma_memcpy (&process, 30, 2, 0, 4) == -EINVAL);
-  assert (libmem_dma_memcpy (&process, 1, 2, 0, 3) == -EINVAL);
+  assert (libmem_dma_memcpy (&process, 1, 2, 0, 0) == -EINVAL);
   assert (libmem_dma_memcpy (&process, 1, 2, UINT64_MAX, 4) == -EFAULT);
   assert (libmem_dma_memcpy (&process, UINT64_C (1) << 32, 2, 0, 4)
           == -EINVAL);

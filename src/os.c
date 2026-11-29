@@ -20,6 +20,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static unsigned int time_slice, cpu_count, process_count;
 static addr_t ram_size, swap_sizes[PAGING_MAX_MMSWP];
@@ -33,6 +34,13 @@ dma_irq_handler (int signal_number)
 {
   (void) signal_number;
   atomic_store (&dma_irq_pending, 1);
+}
+
+static void
+notify_dma_interrupt (void)
+{
+  if (kill (getpid (), SIGUSR1) != 0)
+    perror ("Cannot notify DMA completion");
 }
 
 struct launch
@@ -434,7 +442,7 @@ main (int argc, char **argv)
   if (status == 0)
     status = sysbus_bind_ram (&ram);
   if (status == 0)
-    status = dma_start ();
+    status = dma_start_with_notify (notify_dma_interrupt);
   cpus = calloc (cpu_count, sizeof *cpus);
   args = calloc (cpu_count, sizeof *args);
   if (cpus == NULL || args == NULL)

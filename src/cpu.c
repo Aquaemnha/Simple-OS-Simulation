@@ -44,13 +44,11 @@ free_data (struct pcb_t *proc, uint32_t reg_index)
   return free_mem (proc->regs[reg_index], proc);
 }
 
-int
-read (struct pcb_t *proc, // Process executing the instruction
-      uint32_t source,    // Index of source register
-      uint32_t offset,    // Source address = [source] + [offset]
-      uint32_t destination)
-{ // Index of destination register
-
+#ifndef MM_PAGING
+static int
+read_data (struct pcb_t *proc, uint32_t source, uint32_t offset,
+           uint32_t destination)
+{
   BYTE data;
   if (read_mem (proc->regs[source] + offset, proc, &data))
     {
@@ -63,15 +61,13 @@ read (struct pcb_t *proc, // Process executing the instruction
     }
 }
 
-int
-write (struct pcb_t *proc,   // Process executing the instruction
-       BYTE data,            // Data to be wrttien into memory
-       uint32_t destination, // Index of destination register
-       uint32_t offset)
-{ // Destination address =
-  // [destination] + [offset]
+static int
+write_data (struct pcb_t *proc, BYTE data, uint32_t destination,
+            uint32_t offset)
+{
   return write_mem (proc->regs[destination] + offset, proc, data);
 }
+#endif
 
 int
 run (struct pcb_t *proc)
@@ -151,7 +147,7 @@ run (struct pcb_t *proc)
           }
       }
 #else
-      stat = read (proc, ins.arg_0, ins.arg_1, ins.arg_2);
+      stat = read_data (proc, ins.arg_0, ins.arg_1, ins.arg_2);
 #endif
       break;
     case WRITE:
@@ -160,7 +156,7 @@ run (struct pcb_t *proc)
 #ifdef MM_PAGING
       stat = libwrite (proc, ins.arg_0, ins.arg_1, ins.arg_2);
 #else
-      stat = write (proc, ins.arg_0, ins.arg_1, ins.arg_2);
+      stat = write_data (proc, ins.arg_0, ins.arg_1, ins.arg_2);
 #endif
       break;
     case SYSCALL:

@@ -235,18 +235,38 @@ sysbus_cpu_write (struct memphy_struct *ram, uint64_t address,
   return status;
 }
 
+/* The model uses a 32-bit bus even for its last, partial word. */
+static unsigned int
+dma_word_bytes (uint64_t address, uint64_t start)
+{
+  uint64_t remaining;
+
+  if (address < start || address - start >= dma_length)
+    return 0;
+  remaining = dma_length - (address - start);
+  return remaining < 4 ? (unsigned int) remaining : 4;
+}
+
 int
 dpi_bank_read32_legacy (long long offset)
 {
+  uint64_t address = (uint64_t) offset;
   uint32_t word = 0;
+  unsigned int count = 4;
   int result;
 
   pthread_mutex_lock (&memory_lock);
-  if (offset < 0 || !range_valid ((uint64_t) offset, 4))
+  if (reserved)
+    {
+      count = dma_word_bytes (address, dma_source);
+      if (count == 0)
+        count = dma_word_bytes (address, dma_destination);
+    }
+  if (offset < 0 || count == 0 || !range_valid (address, count))
     bus_error = -EFAULT;
   else
-    for (unsigned int i = 0; i < 4; i++)
-      word |= (uint32_t) storage[(uint64_t) offset + i] << (8 * i);
+    for (unsigned int i = 0; i < count; i++)
+      word |= (uint32_t) storage[address + i] << (8 * i);
   pthread_mutex_unlock (&memory_lock);
   /* Preserve the DPI int bit pattern without aliasing or unaligned casts. */
   memcpy (&result, &word, sizeof result);
@@ -256,15 +276,18 @@ dpi_bank_read32_legacy (long long offset)
 int
 dpi_bank_write32_legacy (long long offset, int value)
 {
+  uint64_t address = (uint64_t) offset;
+  unsigned int count;
   int status = 0;
   uint32_t word = (uint32_t) value;
 
   pthread_mutex_lock (&memory_lock);
-  if (offset < 0 || !range_valid ((uint64_t) offset, 4))
+  count = reserved ? dma_word_bytes (address, dma_destination) : 4;
+  if (offset < 0 || count == 0 || !range_valid (address, count))
     status = bus_error = -EFAULT;
   else
-    for (unsigned int i = 0; i < 4; i++)
-      storage[(uint64_t) offset + i] = (unsigned char) (word >> (8 * i));
+    for (unsigned int i = 0; i < count; i++)
+      storage[address + i] = (unsigned char) (word >> (8 * i));
   pthread_mutex_unlock (&memory_lock);
   return status;
 }

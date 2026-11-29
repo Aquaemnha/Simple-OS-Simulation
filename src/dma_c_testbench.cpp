@@ -47,14 +47,14 @@ main (int argc, char **argv)
                     argv[0]);
       return 1;
     }
-  if (length == 0 || length % 4 != 0 || source > bank_size
+  if (length == 0 || source > bank_size
       || length > bank_size - source || destination > bank_size
       || length > bank_size - destination
       || (source <= destination ? destination - source < length
                                 : source - destination < length))
     {
       std::fprintf (stderr, "Invalid DMA range or length "
-                    "(use disjoint buffers, 4-byte length).\n");
+                    "(use disjoint buffers and a positive byte count).\n");
       return 1;
     }
   if (memory_bank_init (bank_size) == MEMORY_BANK_INVALID)

@@ -61,6 +61,25 @@ class OsDmaTests(unittest.TestCase):
                 self.assertIn("region 4 offset 0 value 42", result.stdout)
                 self.assertIn("Process 1 finished", result.stdout)
 
+    def test_partial_word_with_os_trace(self):
+        text = program([
+            "alloc 5 0", "alloc 5 1",
+            "write 41 0 1", "write 42 0 2", "write 43 0 3",
+            "write 99 0 4", "write 20 1 0", "write 24 1 4",
+            "dma_memcpy 0 1 1 3",
+            *[f"read 1 {offset} 9" for offset in range(5)],
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "os.vcd"
+            result = self.run_os([text], extra_env={"DMA_TRACE": str(trace)})
+            self.assert_success(result)
+            waveform = trace.read_text()
+            self.assertIn("$enddefinitions", waveform)
+            self.assertIn("ch_done", waveform)
+        self.assertIn("status 0 bytes 3 callbacks 1", result.stdout)
+        reads = re.findall(r"READ PID 1 region 1 offset (\d+) value (\d+)", result.stdout)
+        self.assertEqual(reads, list(zip("01234", ("20", "41", "42", "43", "24"))))
+
     def test_cpu_progress_and_channel_contention(self):
         """Two owners must finish once each while independent CPU work continues."""
         size = 262144
@@ -109,7 +128,7 @@ class OsDmaTests(unittest.TestCase):
     def test_invalid_runtime_arguments(self):
         """Bounds, user/kernel protection and unsupported syscalls return errors."""
         cases = [
-            ["alloc 4 0", "alloc 4 1", "dma_memcpy 0 1 0 3"],
+            ["alloc 4 0", "alloc 4 1", "dma_memcpy 0 1 0 0"],
             ["alloc 4 0", "alloc 4 1", "dma_memcpy 0 1 1 4"],
             ["kmalloc 4 0", "read 0 0 9"], ["alloc 4194305 0"],
             ["alloc 4 30"], ["syscall 999"],
@@ -128,6 +147,14 @@ class OsDmaTests(unittest.TestCase):
         self.assertEqual(result.stdout.count(" finished"), 2)
         self.assertIn("18-sys_dma_memcpy", result.stdout)
         self.assert_success(self.run_os([], cpus=2))
+
+    def test_syscall_440_starter_example(self):
+        result = subprocess.run(
+            [str(BINARY), "os_sc"], cwd=ROOT,
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assert_success(result)
+        self.assertIn("The first system call parameter 1", result.stdout)
 
     def test_invalid_configuration(self):
         """Reject wrapped counts, negative arrivals, oversized RAM and extra input."""

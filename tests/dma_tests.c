@@ -62,14 +62,13 @@ test_boundaries (void)
 
   assert (dma_start () == 0);
   assert (dma_start () == -EBUSY);
-  const uint64_t invalid_lengths[] = {
-    0, 1, 3, 5, UINT32_MAX, UINT64_C (1) << 32
-  };
+  const uint64_t invalid_lengths[] = { 0, UINT64_C (1) << 32 };
   for (size_t i = 0; i < sizeof invalid_lengths / sizeof *invalid_lengths; i++)
     assert (dma_submit (1, 0, 32, invalid_lengths[i]) == -EINVAL);
   assert (dma_submit (1, UINT64_MAX - 1, 32, 4) == -EFAULT);
   assert (dma_submit (1, UINT64_C (1) << 32, 32, 4) == -EFAULT);
   assert (dma_submit (1, 0, 61, 4) == -EFAULT);
+  assert (dma_submit (1, 0, 32, UINT32_MAX) == -EFAULT);
   assert (dma_submit (1, 0, 0, 4) == -EINVAL);
   assert (dma_submit (1, 0, 3, 4) == -EINVAL);
   assert (!dma_is_busy ());
@@ -88,6 +87,23 @@ test_boundaries (void)
   assert (result.pid == 7);
   assert (memcmp (bank + 1, bank + 60, 4) == 0);
   assert (bank[59] == 0x93);
+
+  /* The model can read and write partial words at either end of RAM. */
+  for (uint64_t length = 1; length <= 7; length++)
+    {
+      uint64_t end = 64 - length;
+
+      memset (bank + 55, 0x93, 9);
+      assert (dma_submit (7, 1, end, length) == 0);
+      finish_request ();
+      assert (memcmp (bank + 1, bank + end, length) == 0);
+      assert (bank[end - 1] == 0x93);
+
+      assert (dma_submit (7, end, 16, length) == 0);
+      finish_request ();
+      assert (memcmp (bank + end, bank + 16, length) == 0);
+      assert (bank[15] == 0x93 && bank[16 + length] == 0x93);
+    }
   dma_shutdown ();
   dma_shutdown ();
   assert (memory_bank_cleanup () == 0);

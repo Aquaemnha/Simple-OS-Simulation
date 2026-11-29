@@ -29,7 +29,8 @@ __sys_memmap (struct krnl_t *kernel, uint32_t pid, struct sc_regs *regs)
       {
       case SYSMEM_ALLOC_OP:
         /* Phân loại vùng nhớ MacOS-style theo kích thước đối tượng:
-         * Small (<=1024B): VMA 0, Medium (<=4096B): VMA 1, Large (>4096B): VMA 2.
+         * Small (<=1024B): VMA 0, Medium (<=4096B): VMA 1, Large (>4096B):
+         * VMA 2.
          */
         status = __alloc (caller,
                           regs->a3 <= 1024   ? 0

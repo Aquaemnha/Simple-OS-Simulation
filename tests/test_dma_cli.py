@@ -25,7 +25,8 @@ class DmaCliTests(unittest.TestCase):
 
     def test_complete_data(self):
         """Short, unaligned and last-word copies must use the real callback."""
-        for args in [(), ("1", "8193", "4"), ("0", "1048572", "4")]:
+        for args in [(), ("1", "8193", "4"), ("0", "1048572", "4"),
+                     ("1", "1048573", "3"), ("1048575", "1", "1")]:
             with self.subTest(args=args):
                 result = self.run_dma(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -38,7 +39,7 @@ class DmaCliTests(unittest.TestCase):
             ("" , "8192", "4"), ("-1", "8192", "4"),
             ("18446744073709551616", "8192", "4"),
             ("1x", "8192", "4"), ("0x", "8192", "4"),
-            ("0", "8192", "0"), ("0", "8192", "3"),
+            ("0", "8192", "0"),
             ("0", "0", "4"), ("0", "3", "4"),
             ("0", "1048573", "4"), ("0", "8192"),
         ]

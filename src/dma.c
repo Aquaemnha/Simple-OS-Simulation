@@ -5,9 +5,6 @@
 #include "sysbus.h"
 #include <errno.h>
 #include <pthread.h>
-#include <signal.h>
-#include <stdio.h>
-#include <unistd.h>
 
 enum channel_state
 {
@@ -27,19 +24,16 @@ static int started;
 static int stopping;
 static int ready;
 static int init_status;
+static void (*notify_completion) (void);
 
 /* Khởi tạo mô phỏng Verilator DMA, xử lý request bất đồng bộ trong worker thread */
 static void *
 dma_worker (void *unused)
 {
-  sigset_t signal_set;
   int status;
 
   (void) unused;
-  sigemptyset (&signal_set);
-  sigaddset (&signal_set, SIGUSR1);
-  status = pthread_sigmask (SIG_BLOCK, &signal_set, NULL);
-  status = status == 0 ? rtl_dma_init_simulation () : -status;
+  status = rtl_dma_init_simulation ();
   pthread_mutex_lock (&channel_lock);
   init_status = status;
   ready = 1;
@@ -81,8 +75,8 @@ dma_worker (void *unused)
       request = current;
       state = DMA_COMPLETE;
       pthread_mutex_unlock (&channel_lock);
-      if (kill (getpid (), SIGUSR1) != 0)
-        fprintf (stderr, "Cannot notify DMA completion: %d\n", errno);
+      if (notify_completion != NULL)
+        notify_completion ();
       pthread_mutex_lock (&channel_lock);
     }
 
@@ -93,6 +87,12 @@ dma_worker (void *unused)
 
 int
 dma_start (void)
+{
+  return dma_start_with_notify (NULL);
+}
+
+int
+dma_start_with_notify (void (*notify) (void))
 {
   int status;
 
@@ -109,6 +109,7 @@ dma_start (void)
     }
   stopping = 0;
   ready = 0;
+  notify_completion = notify;
   status = pthread_create (&worker, NULL, dma_worker, NULL);
   if (status != 0)
     {
@@ -137,7 +138,7 @@ dma_submit (uint32_t pid, uint64_t source, uint64_t destination,
 {
   int status;
 
-  if (length == 0 || length > UINT32_MAX || length % 4 != 0)
+  if (length == 0 || length > UINT32_MAX)
     return -EINVAL;
 
   pthread_mutex_lock (&channel_lock);

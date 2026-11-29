@@ -83,15 +83,13 @@ extern "C" int
 dpi_rtl_dma_copy (uint64_t source, uint64_t destination, uint64_t length)
 {
   int status;
-  int irq_asserted = 0;
-  int previous_irq;
   uint64_t half_cycles = 0;
   uint64_t limit;
 
   last_bytes = 0;
   if (top == nullptr)
     return -ENODEV;
-  if (length == 0 || length > UINT32_MAX || length % 4 != 0)
+  if (length == 0 || length > UINT32_MAX)
     return -EINVAL;
 
   top->clk = 0;
@@ -109,23 +107,17 @@ dpi_rtl_dma_copy (uint64_t source, uint64_t destination, uint64_t length)
   top->desc_data_3 = 0;
   top->desc_valid = 1;
   top->ch_enable = 1;
-  previous_irq = top->irq;
 
   /* The model needs read/write handshakes for every word. Scale the timeout
      with the transfer rather than truncating large copies at 100000 ticks. */
-  limit = 64 + 32 * (length / 4);
+  limit = 64 + 32 * ((length + 3) / 4);
   while (!top->ch_done && !top->ch_error && !context->gotFinish ()
          && half_cycles < limit)
     {
       tick ();
-      if (top->irq && !previous_irq)
-        irq_asserted = 1;
-      previous_irq = top->irq;
-      if (!irq_asserted && top->ch_done)
-        irq_asserted = 1;
       half_cycles++;
     }
-  status = top->ch_done && irq_asserted ? 0 : -ETIMEDOUT;
+  status = top->ch_done ? 0 : -ETIMEDOUT;
   if (top->ch_error || context->gotFinish ())
     status = -EIO;
   if (status == 0)
