@@ -1,1 +1,14 @@
 * text=auto eol=lf
+
+# GitHub and local development files
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.github export-ignore
+/.clang-format export-ignore
+/tests export-ignore
+
+# Process files without a demo configuration
+/input/proc/member3_layout_64 export-ignore
+/input/proc/member3_swap_64 export-ignore
+/input/proc/vm_only_test export-ignore
+/input/proc/vm_only_test.txt export-ignore

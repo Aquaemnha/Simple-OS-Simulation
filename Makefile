@@ -84,6 +84,7 @@ all: os dma
 dma: $(OBJ) $(VDMA_OBJ_DMA)
 	$(CXX) $(LFLAGS) $(VDMA_OBJ_DMA) -o dma_testbench $(LIB)
 
+ifneq ($(wildcard tests/dma_tests.c),)
 .PHONY: dma-tests
 dma-tests: $(OBJ)/dma_tests.o $(OBJ)/mm-memphy.o $(VDMA_OBJ_OS)
 	$(CXX) $(LFLAGS) $^ -o dma_tests $(LIB)
@@ -114,6 +115,7 @@ os-fault-tests: $(OS_OBJ) $(OBJ)/thread_failures.o
 
 $(OBJ)/thread_failures.o: tests/thread_failures.c | $(OBJ)
 	$(MAKE) $(CFLAGS) $< -o $@
+endif
 
 # Compile dma_c_testbench with DMA_MAIN=1 for standalone testbench
 $(OBJ)/dma_c_testbench_dma.o: src/dma_c_testbench.cpp ${HEADER} | $(OBJ)

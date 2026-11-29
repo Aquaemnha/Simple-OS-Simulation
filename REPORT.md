@@ -493,7 +493,7 @@ là 16.406 lần dịch, 82.074 lần tra mục và 28.672 byte, tương ứng b
 
 ### 5.1 Yêu cầu đề bài
 
-Theo Chương 1, slide 22 và Hình 8, §2.3 của đề, CPU phát yêu cầu DMA rồi
+Theo Chương 1, slide 22, 24, 33 và Hình 8 ở §2.3, CPU phát yêu cầu DMA rồi
 tiếp tục thực thi. DMA chạy riêng, sau đó báo CPU bằng sự kiện hoàn tất
 để CPU xử lý kết quả. Mô hình Verilator đi kèm đề thực hiện việc truyền.
 
@@ -606,21 +606,19 @@ mô hình có clock riêng.
 Chạy trên Ubuntu 24.04.5 LTS (WSL2), kernel
 `6.18.58.1-microsoft-standard-WSL2`, GCC 13.3.0 và Verilator 5.020.
 
-### 7.1 Kiểm thử chức năng
+### 7.1 Build và chạy demo
 
 | Lệnh | Kết quả quan sát |
 |------|------------------|
-| `make -j3 all os-fault-tests` | Tạo được các binary Linux ELF. |
-| `make dma-tests` | Qua kiểm tra địa chỉ cuối RAM, byte lẻ, thứ tự byte, RAM chung, tranh chấp và thu kết quả. |
-| `make dma-cpu-tests` | Qua đường CPU → PID syscall → MMU → RTL → RAM. Sao chép 262.144 byte, một callback, 65.450 lệnh CPU trong khoảng DMA hoạt động và 297.729 vòng đọc/ghi MMU trong vòng thử. |
-| `make runtime-tests` | Qua kiểm tra giới hạn hàng, quota MLQ, round-robin, điều phối đồng thời và khởi động lại timer. |
-| `python3 -m unittest discover -s tests -p 'test_*.py' -v` | 20 test đạt, gồm lỗi tạo thread, copy 3 byte và ghi VCD qua binary OS. |
-| `DMA_TRACE=dma.vcd ./os os_dma` | Exit 0, tạo VCD 587.714 byte trong lần đo. |
-| `./os os_stress_concurrency` | Exit 0, tám PID kết thúc; bốn lượt DMA 4.096 byte, mỗi lượt có một callback. |
+| `make os dma` | Tạo được `os` và `dma_testbench` trên Linux. |
+| `./os sched_0` | Các tiến trình kết thúc. Mục 3.6 trình bày Gantt theo log dispatch. |
+| `./os os_sc` | Syscall 440 in đối số nhận được. |
+| `DMA_TRACE=dma.vcd ./os os_dma` | Truyền 4100 byte, nhận một sự kiện hoàn tất và ghi được VCD. |
+| `./os os_stress_concurrency` | Tám PID kết thúc. Bốn lượt DMA 4096 byte, mỗi lượt có một callback. |
 
 Bộ đếm lệnh CPU trong DMA chỉ tăng với các lệnh hoàn thành khi worker
-đang chạy và chưa nhận `ch_done`. Số lệnh và số vòng của test phụ thuộc
-vào cách Linux điều phối các luồng giữa các lần chạy.
+đang chạy và chưa nhận `ch_done`. Số lệnh phụ thuộc vào cách Linux điều
+phối các luồng giữa các lần chạy.
 
 ### 7.2 Bộ cấu hình `input/`
 
@@ -666,7 +664,9 @@ dải, offset 2 và 4103, giữ giá trị 0 ở vùng đích. Giá trị 201 v�
 
 ## 8. Lệnh chạy demo
 
-Từ thư mục chứa `Makefile`, chạy trên Linux hoặc WSL2.
+Dùng GNU make, GCC/G++ và Verilator 5.020 trên Linux hoặc WSL2.
+Chạy các lệnh từ thư mục chứa `Makefile`. Nếu Verilator ở ngoài
+`/usr/share/verilator`, đặt `VERILATOR_ROOT` trước khi build.
 
 ```sh
 make os dma
@@ -676,8 +676,7 @@ make os dma
 ```
 
 `sched_0` cho log Gantt, `os_sc` chạy ví dụ syscall ở §1.6.3 của đề,
-và `os_dma` in kết quả DMA và số liệu MMU. Các lệnh
-kiểm thử nằm cùng bảng kết quả ở mục 7 và trong [README.md](README.md).
+và `os_dma` in kết quả DMA và số liệu MMU.
 
 ---
 
