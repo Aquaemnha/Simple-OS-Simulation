@@ -12,6 +12,7 @@
 #include "sched.h"
 #include "sysbus.h"
 #include "timer.h"
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <sched.h>
@@ -29,8 +30,20 @@ struct launch
 {
   struct pcb_t *process;
   uint64_t time;
+  unsigned int order;
 };
 static struct launch launches[MAX_QUEUE_SIZE];
+
+static int
+compare_launches (const void *left, const void *right)
+{
+  const struct launch *a = left;
+  const struct launch *b = right;
+
+  if (a->time != b->time)
+    return a->time < b->time ? -1 : 1;
+  return (a->order > b->order) - (a->order < b->order);
+}
 
 static int
 read_number (FILE *file, uint64_t *value)
@@ -42,6 +55,70 @@ read_number (FILE *file, uint64_t *value)
   errno = 0;
   *value = strtoull (token, &end, 10);
   return errno != 0 || *end != '\0' ? -EINVAL : 0;
+}
+
+static int
+parse_number_line (char *line, uint64_t *values, size_t count)
+{
+  char *cursor = line;
+
+  for (size_t i = 0; i < count; i++)
+    {
+      char *end;
+
+      while (isspace ((unsigned char) *cursor))
+        cursor++;
+      if (*cursor < '0' || *cursor > '9')
+        return 0;
+      errno = 0;
+      values[i] = strtoull (cursor, &end, 10);
+      if (errno != 0 || end == cursor)
+        return 0;
+      cursor = end;
+    }
+  while (isspace ((unsigned char) *cursor))
+    cursor++;
+  return *cursor == '\0';
+}
+
+static int
+read_memory_config (FILE *file, addr_t *ram, addr_t *swaps)
+{
+  char line[512];
+  uint64_t sizes[PAGING_MAX_MMSWP + 1];
+  fpos_t line_start;
+
+  if (fgets (line, sizeof line, file) == NULL)
+    return feof (file) ? 0 : -EIO;
+  if (parse_number_line (line, sizes, PAGING_MAX_MMSWP + 1))
+    {
+      *ram = sizes[0];
+      for (int i = 0; i < PAGING_MAX_MMSWP; i++)
+        swaps[i] = sizes[i + 1];
+      return 1;
+    }
+  if (strspn (line, " \t\r\n") != strlen (line))
+    return -EINVAL;
+
+  for (;;)
+    {
+      if (fgetpos (file, &line_start) != 0)
+        return -EIO;
+      if (fgets (line, sizeof line, file) == NULL)
+        return ferror (file) ? -EIO : 0;
+      if (strspn (line, " \t\r\n") == strlen (line))
+        continue;
+      if (parse_number_line (line, sizes, PAGING_MAX_MMSWP + 1))
+        {
+          *ram = sizes[0];
+          for (int i = 0; i < PAGING_MAX_MMSWP; i++)
+            swaps[i] = sizes[i + 1];
+          return 1;
+        }
+      if (fsetpos (file, &line_start) != 0)
+        return -EIO;
+      return 0;
+    }
 }
 
 struct cpu_args
@@ -208,7 +285,7 @@ read_config (const char *name)
   FILE *file;
   unsigned int loaded = 0;
   uint64_t slice, cpus, processes;
-  int status = -EINVAL;
+  int memory_config, status = -EINVAL;
 
   if (snprintf (path, sizeof path, "input/%s", name) >= (int) sizeof path)
     return -EINVAL;
@@ -217,15 +294,24 @@ read_config (const char *name)
     return -ENOENT;
   if (read_number (file, &slice) != 0 || slice == 0 || slice > UINT_MAX
       || read_number (file, &cpus) != 0 || cpus == 0 || cpus > MAX_QUEUE_SIZE
-      || read_number (file, &processes) != 0 || processes > MAX_QUEUE_SIZE
-      || read_number (file, &ram_size) != 0 || ram_size < PAGING64_PAGESZ
+      || read_number (file, &processes) != 0 || processes > MAX_QUEUE_SIZE)
+    goto finish;
+  memory_config = read_memory_config (file, &ram_size, swap_sizes);
+  if (memory_config < 0)
+    goto finish;
+  if (memory_config == 0)
+    {
+      ram_size = 4 * 1024 * 1024;
+      memset (swap_sizes, 0, sizeof swap_sizes);
+    }
+  if (ram_size == 0
       || ram_size > (PAGING_PTE_FPN_MASK + 1) * PAGING64_PAGESZ)
     goto finish;
   time_slice = (unsigned int) slice;
   cpu_count = (unsigned int) cpus;
   process_count = (unsigned int) processes;
   for (int i = 0; i < PAGING_MAX_MMSWP; i++)
-    if (read_number (file, &swap_sizes[i]) != 0 || swap_sizes[i] > INT_MAX)
+    if (swap_sizes[i] > INT_MAX)
       goto finish;
   for (; loaded < process_count; loaded++)
     {
@@ -234,9 +320,7 @@ read_config (const char *name)
 
       if (read_number (file, &launches[loaded].time) != 0
           || fscanf (file, "%99s", program) != 1
-          || read_number (file, &priority) != 0 || priority >= MAX_PRIO
-          || (loaded != 0
-              && launches[loaded].time < launches[loaded - 1].time))
+          || read_number (file, &priority) != 0 || priority >= MAX_PRIO)
         goto finish;
       if (snprintf (path, sizeof path, "input/proc/%s", program)
           >= (int) sizeof path)
@@ -247,9 +331,11 @@ read_config (const char *name)
       process->prio = (uint32_t) priority;
       process->krnl = &os;
       launches[loaded].process = process;
+      launches[loaded].order = loaded;
     }
   if (fscanf (file, " %99s", program) == 1)
     goto finish;
+  qsort (launches, process_count, sizeof launches[0], compare_launches);
   status = 0;
 finish:
   fclose (file);

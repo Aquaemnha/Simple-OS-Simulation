@@ -88,7 +88,19 @@ load (const char *path)
           token = strtok (NULL, " \t\r\n");
           if (token == NULL && opcode == SYSCALL && j > 0)
             break;
-          if (token == NULL || token[0] == '-')
+          if (token == NULL)
+            goto fail;
+          if (token[0] == '-' && opcode == WRITE && j == 0)
+            {
+              errno = 0;
+              long long value = strtoll (token, &end, 10);
+
+              if (errno != 0 || end == token || *end != '\0')
+                goto fail;
+              values[j] = (unsigned char) value;
+              continue;
+            }
+          if (token[0] == '-')
             goto fail;
           errno = 0;
           values[j] = strtoull (token, &end, 10);

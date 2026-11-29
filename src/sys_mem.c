@@ -36,13 +36,13 @@ __sys_memmap (struct krnl_t *kernel, uint32_t pid, struct sc_regs *regs)
                           : regs->a3 <= 4096 ? 1
                                              : 2,
                           (int) regs->a2, regs->a3, &address);
-        if (status == 0 && regs->a2 < 10)
+        if (status == 0 && regs->a2 < PAGING_MAX_SYMTBL_SZ)
           caller->regs[regs->a2] = address;
         break;
       case SYSMEM_KALLOC_OP:
         status
             = (int) __kmalloc (caller, 0, (int) regs->a2, regs->a3, &address);
-        if (status == 0 && regs->a2 < 10)
+        if (status == 0 && regs->a2 < PAGING_MAX_SYMTBL_SZ)
           caller->regs[regs->a2] = address;
         break;
       case SYSMEM_FREE_OP:

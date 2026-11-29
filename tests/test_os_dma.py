@@ -112,7 +112,7 @@ class OsDmaTests(unittest.TestCase):
             ["alloc 4 0", "alloc 4 1", "dma_memcpy 0 1 0 3"],
             ["alloc 4 0", "alloc 4 1", "dma_memcpy 0 1 1 4"],
             ["kmalloc 4 0", "read 0 0 9"], ["alloc 4194305 0"],
-            ["alloc 4 10"], ["syscall 999"],
+            ["alloc 4 30"], ["syscall 999"],
         ]
         for instructions in cases:
             with self.subTest(instructions=instructions):
@@ -134,7 +134,7 @@ class OsDmaTests(unittest.TestCase):
         for config in (
             "0 1 0\n4096 0 0 0 0\n", "4 0 0\n4096 0 0 0 0\n",
             "4 4294967297 0\n4096 0 0 0 0\n", "4 1 51\n4096 0 0 0 0\n",
-            "4 1 0\n33554433 0 0 0 0\n", "4 1 0\n4096 -1 0 0 0\n",
+            "4 1 0\n268435457 0 0 0 0\n", "4 1 0\n4096 -1 0 0 0\n",
             "4 1 1\n4096 0 0 0 0\n-1 p0 70\n",
             "4 1 1\n4096 0 0 0 0\n0 p0 140\n",
             "4 1 0\n4096 0 0 0 0\nextra\n",
@@ -143,6 +143,64 @@ class OsDmaTests(unittest.TestCase):
                 result = self.run_os([program([])], config=config)
                 self.assertEqual(result.returncode, 1)
                 self.assertNotIn("Dispatched", result.stdout)
+
+    def test_ram_above_original_frame_limit(self):
+        """The widened PTE frame field must translate physical frames above 32 MiB."""
+        size = 33_554_433
+        text = program([
+            f"alloc {size} 0",
+            f"write 213 0 {size - 1}",
+            f"read 0 {size - 1} 9",
+        ])
+        config = "4 1 1\n67108864 0 0 0 0\n0 p0 70\n"
+        result = self.run_os([text], config=config)
+        self.assert_success(result)
+        self.assertIn(f"READ PID 1 region 0 offset {size - 1} value 213", result.stdout)
+
+    def test_maximum_ram_size_is_accepted(self):
+        config = "4 1 0\n268435456 0 0 0 0\n"
+        self.assert_success(self.run_os([], config=config))
+
+    def test_legacy_config_without_memory_line(self):
+        config = "4 1 1\n0 p0 70\n"
+        result = self.run_os([program(["calc"])], config=config)
+        self.assert_success(result)
+        self.assertIn("Process 1 finished", result.stdout)
+
+    def test_subpage_ram_runs_without_allocation(self):
+        config = "4 1 1\n2048 0 0 0 0\n0 p0 70\n"
+        result = self.run_os([program(["calc"])], config=config)
+        self.assert_success(result)
+        result = self.run_os([program(["alloc 1 0"])], config=config)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("instruction", result.stderr)
+
+    def test_out_of_order_arrivals_are_loaded_chronologically(self):
+        config = (
+            "4 1 2\n4194304 0 0 0 0\n"
+            "2 p0 70\n0 p1 70\n"
+        )
+        result = self.run_os([program([]), program([])], config=config)
+        self.assert_success(result)
+        loaded_pids = re.findall(r"Loaded .* PID (\d+)", result.stdout)
+        self.assertEqual(loaded_pids, ["2", "1"])
+
+    def test_registers_cover_all_memory_regions(self):
+        text = program([
+            "alloc 4 20", "write 42 20 0",
+            "read 20 0 20", "read 20 0 29",
+        ])
+        result = self.run_os([text])
+        self.assert_success(result)
+        self.assertEqual(
+            result.stdout.count("READ PID 1 region 20 offset 0 value 42"), 2,
+        )
+
+    def test_negative_write_value_wraps_to_byte(self):
+        text = program(["alloc 4 0", "write -1 0 0", "read 0 0 9"])
+        result = self.run_os([text])
+        self.assert_success(result)
+        self.assertIn("READ PID 1 region 0 offset 0 value 255", result.stdout)
 
     @unittest.skipUnless(FAULT_BINARY.is_file(), "build make os-fault-tests first")
     def test_thread_creation_failures(self):

@@ -90,7 +90,7 @@ run (struct pcb_t *proc)
       stat = calc (proc);
       break;
     case ALLOC:
-      if (ins.arg_1 >= 10)
+      if (ins.arg_1 >= PAGING_MAX_SYMTBL_SZ)
         return -EINVAL;
 #ifdef MM_PAGING
       stat = liballoc (proc, ins.arg_0, ins.arg_1);
@@ -100,7 +100,7 @@ run (struct pcb_t *proc)
       break;
 #ifdef MM_PAGING
     case KMALLOC:
-      if (ins.arg_1 >= 10)
+      if (ins.arg_1 >= PAGING_MAX_SYMTBL_SZ)
         return -EINVAL;
       stat = libkmem_malloc (proc, ins.arg_0, ins.arg_1);
       break;
@@ -136,7 +136,8 @@ run (struct pcb_t *proc)
 #ifdef MM_PAGING
       {
         uint32_t value;
-        if (ins.arg_0 >= PAGING_MAX_SYMTBL_SZ || ins.arg_2 >= 10)
+        if (ins.arg_0 >= PAGING_MAX_SYMTBL_SZ
+            || ins.arg_2 >= PAGING_MAX_SYMTBL_SZ)
           return -EINVAL;
         stat = libread (proc, ins.arg_0, ins.arg_1, &value);
         if (stat == 0)

@@ -37,8 +37,10 @@ Toàn bộ các tài nguyên dùng chung trong hệ thống được bảo vệ 
 - **Chạy mô phỏng hệ điều hành với cấu hình mẫu**:
   ```sh
   ./os os_dma
-  ./os os_1_singleCPU_mlq_paging
+  ./os os_stress_concurrency
   ```
+  Các file `.output` trong `output/` là trace tham chiếu từ phiên bản starter;
+  thứ tự chạy đa CPU và địa chỉ bảng trang có thể khác ở phiên bản hiện tại.
 
 # README.md
 Operating system simulator for CO2018, HK261, based on the supplied
@@ -68,7 +70,7 @@ compilers, for example `make SHELL=sh OBJ=obj/build os dma`.
 
 ```sh
 make dma-tests dma-cpu-tests runtime-tests os-fault-tests
-python -m unittest discover -s tests -p 'test_*.py' -v
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 The CPU test uses the five-level MM64 page tables, PID registry and syscall
@@ -99,11 +101,14 @@ notification uses its existing DPI callback.
 - Transfers require nonoverlapping, resident, physically contiguous spans.
   Length must be a nonzero multiple of four; unaligned byte addresses work.
   DMA buffers stay pinned until the engine stops accessing them.
-- MM64 uses 4 KiB pages and the starter's 13-bit frame field, limiting mapped
-  RAM to 32 MiB. Missing/swapped pages and RAM exhaustion return errors;
-  page replacement is not implemented. Kernel virtual holes are not reused.
-- Configurations support up to 50 CPUs and 50 processes, with nondecreasing
-  arrival times. Runtime priority comes from the configuration file.
+- MM64 uses 4 KiB pages and a 16-bit frame field, supporting up to 256 MiB of
+  mapped RAM. Missing/swapped pages and RAM exhaustion return errors; page
+  replacement is not implemented. Configurations in the legacy three-field
+  header format default to 4 MiB of RAM. Configured RAM may be smaller than a
+  page, but cannot satisfy allocations. Kernel virtual holes are not reused.
+- Configurations support up to 50 CPUs and 50 processes. Processes are loaded
+  by arrival time, preserving input order for ties; runtime priority comes from
+  the configuration file.
 
 MMU output reports actual translation calls, page-table entry reads and
 currently allocated table bytes. Kernel table storage is shared; per-process

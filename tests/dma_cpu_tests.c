@@ -35,6 +35,9 @@ main (void)
   struct pcb_t process = { .pid = 41, .krnl = &kernel, .mm = &mm };
   struct pcb_t other = { .pid = 42, .krnl = &kernel, .mm = &other_mm };
   struct memphy_struct ram = { 0 };
+  struct memphy_struct high_ram = {
+    .maxsz = (int) ((PAGING_PTE_FPN_MASK + 1) * PAGING64_PAGESZ)
+  };
   struct dma_result result;
   struct sc_regs regs = { .a1 = 1, .a2 = 2, .a4 = 4 };
   struct inst_t *instructions = calloc (65537, sizeof *instructions);
@@ -79,6 +82,11 @@ main (void)
   assert (libread (&process, 3, 4, &value) == -EFAULT);
   assert (libread (&process, 30, 0, &value) == -EINVAL);
   assert (mm64_translate (&mm, &ram, MM64_USER_LIMIT, &physical) == -EFAULT);
+  assert (pte_set_fpn (&mm, 0, PAGING_PTE_FPN_MASK, &process) == 0);
+  assert (mm64_translate (&mm, &high_ram, PAGING64_PAGESZ - 1, &physical) == 0
+          && physical
+                 == (PAGING_PTE_FPN_MASK + 1) * PAGING64_PAGESZ - 1);
+  assert (pte_set_entry (&mm, 0, 0, &process) == 0);
   assert (get_pd_from_pagenum (UINT64_MAX, &indexes[0], &indexes[1],
                                &indexes[2], &indexes[3], &indexes[4])
           == -EINVAL);
