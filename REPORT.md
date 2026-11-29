@@ -192,7 +192,7 @@ free 3
 | `MAX_PRIO` | `sched.h` | 140 | Số mức ưu tiên MLQ |
 | `MAX_QUEUE_SIZE` | `queue.h` | 50 | Tối đa 50 process trong mỗi hàng đợi |
 | `PAGING64_PAGESZ` | `mm64.h` | 4096 | Page size = 4 KiB |
-| `PAGING64_CPU_BUS_WIDTH` | `mm64.h` | 57 | Bus 57-bit |
+| `PAGING64_CPU_BUS_WIDTH` | `mm64.h` | 57 | Số bit địa chỉ ảo dùng cho chỉ số bảng và độ dời |
 | `TABLE_ENTRIES` | `mm64.c` | 512 | Mỗi bảng phân trang 512 entry |
 | `PAGING_PTE_FPN_MASK` | `mm.h` | bit [0:15] | 16-bit FPN → max 65,536 frames (256 MiB) |
 | `MM64_KERNEL_BASE` | `mm64.h` | `0xffff800000000000` | Ranh giới kernel space |
@@ -421,6 +421,13 @@ bảng con còn thiếu, đường tạo ánh xạ cấp bảng tại chỗ, cò
 địa chỉ dừng tìm. `mm64_translate()` kiểm tra địa chỉ canonical,
 kiểm tra bit present và swapped, lấy số frame từ 16 bit thấp của PTE
 rồi cộng độ dời. Hàm kiểm tra địa chỉ cuối cùng nằm trong RAM.
+
+Slide Chương 8, slide 25–26 mô tả việc ghép số frame và độ dời.
+Trong demo `os_dma`, lệnh `read 1 3 9` đọc vùng user 1 tại offset 3
+sau khi chép dữ liệu từ kernel về user. Trên bản đo WSL2 gắn đầu đo
+lúc liên kết, MMU dịch địa chỉ ảo `0x400002003` sang frame 2, độ dời 3.
+CPU đọc địa chỉ RAM `2 × 4096 + 3 = 0x2003` và thu được byte 129.
+Bản demo trong ZIP in cùng giá trị ở mục 7.3.
 
 ### 4.4 User/Kernel Space Separation
 
