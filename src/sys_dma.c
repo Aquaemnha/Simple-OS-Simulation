@@ -4,11 +4,13 @@
 #include "libmem.h"
 #include "syscall.h"
 #include <errno.h>
+#include <stdlib.h>
 
 int
 __sys_dma_memcpy (struct krnl_t *krnl, uint32_t pid, struct sc_regs *regs)
 {
-  uint64_t source, destination;
+  struct dma_span *spans = NULL;
+  size_t count;
   int status;
 
   if (krnl == NULL || regs == NULL)
@@ -24,9 +26,11 @@ __sys_dma_memcpy (struct krnl_t *krnl, uint32_t pid, struct sc_regs *regs)
   pthread_mutex_lock (&mmvm_lock);
   status = krnl->dma_map_buffers (krnl, pid, (uint32_t) regs->a1,
                                   (uint32_t) regs->a2, regs->a3, regs->a4,
-                                  &source, &destination);
+                                  &spans, &count);
   if (status == 0)
-    status = dma_submit (pid, source, destination, regs->a4);
+    status = dma_submit_spans (pid, spans, count);
+  if (status != 0)
+    free (spans);
   pthread_mutex_unlock (&mmvm_lock);
   return status;
 }

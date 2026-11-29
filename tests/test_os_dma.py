@@ -80,6 +80,39 @@ class OsDmaTests(unittest.TestCase):
         reads = re.findall(r"READ PID 1 region 1 offset (\d+) value (\d+)", result.stdout)
         self.assertEqual(reads, list(zip("01234", ("20", "41", "42", "43", "24"))))
 
+    def test_fragmented_dma(self):
+        """Keep one completion and byte guards when either buffer crosses a physical gap."""
+        for source, destination in ((1, 3), (3, 1)):
+            with self.subTest(source=source):
+                text = program([
+                    "alloc 4097 0", "alloc 1 2", "alloc 8195 1", "alloc 8195 3",
+                    f"write 98 {destination} 1", f"write 99 {destination} 8193",
+                    f"write 11 {source} 2", f"write 22 {source} 4094",
+                    f"write 33 {source} 4095", f"write 44 {source} 8192",
+                    f"dma_memcpy {source} {destination} 2 8191",
+                    *[f"read {destination} {i} 9" for i in (1, 2, 4094, 4095, 8192, 8193)],
+                ])
+                result = self.run_os([text])
+                self.assert_success(result)
+                self.assertEqual(result.stdout.count("DMA interrupt:"), 1)
+                self.assertIn("status 0 bytes 8191 callbacks 2 ", result.stdout)
+                reads = re.findall(
+                    rf"READ PID 1 region {destination} offset (\d+) value (\d+)", result.stdout,
+                )
+                self.assertEqual([int(v) for _, v in reads], [98, 11, 22, 33, 44, 99])
+
+    def test_syscall_memmap_increases_vma_limit(self):
+        """Map a page through syscall 17, then allocate and use it with one RAM frame."""
+        config = "4 1 1\n4096 4096 0 0 0\n0 p0 70\n"
+        result = self.run_os([program([
+            "syscall 17 2 1 4096", "alloc 4096 0", "write 42 0 4095", "read 0 4095 9",
+        ])], config=config)
+        self.assert_success(result)
+        self.assertIn("READ PID 1 region 0 offset 4095 value 42", result.stdout)
+        result = self.run_os([program(["syscall 17 2 9 4096"])], config=config)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("-22", result.stderr)
+
     def test_cpu_progress_and_channel_contention(self):
         """Two owners must finish once each while independent CPU work continues."""
         size = 262144

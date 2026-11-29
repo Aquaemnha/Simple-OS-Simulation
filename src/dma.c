@@ -5,6 +5,7 @@
 #include "sysbus.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdlib.h>
 
 enum channel_state
 {
@@ -20,6 +21,8 @@ static pthread_cond_t channel_changed = PTHREAD_COND_INITIALIZER;
 static pthread_t worker;
 static enum channel_state state = DMA_IDLE;
 static struct dma_result request;
+static struct dma_span *request_spans;
+static size_t request_count;
 static int started;
 static int stopping;
 static int ready;
@@ -59,19 +62,38 @@ dma_worker (void *unused)
 
       /* Only this thread constructs, clocks and destroys the Verilator model.
          Neither the channel mutex nor the RAM mutex spans the simulation. */
-      status = dpi_rtl_dma_copy (current.source, current.destination,
-                                 current.length);
-      current.bytes_transferred = dpi_rtl_dma_bytes_transferred ();
+      status = 0;
+      for (size_t i = 0; i < request_count; i++)
+        {
+          const struct dma_span *span = &request_spans[i];
+          uint32_t bytes;
+
+          sysbus_dma_select_span (i);
+          status = dpi_rtl_dma_copy (span->source, span->destination,
+                                     span->length);
+          bytes = dpi_rtl_dma_bytes_transferred ();
+          current.bytes_transferred += bytes;
+          if (status != 0)
+            break;
+          if (bytes != span->length)
+            {
+              status = -EIO;
+              break;
+            }
+        }
 
       pthread_mutex_lock (&channel_lock);
       current.interrupts = request.interrupts;
       current.cpu_instructions = request.cpu_instructions;
       if (status == 0
-          && (current.interrupts != 1
+          && (current.interrupts != request_count
               || current.bytes_transferred != current.length))
         status = -EIO;
       current.status = status;
       sysbus_dma_release ();
+      free (request_spans);
+      request_spans = NULL;
+      request_count = 0;
       request = current;
       state = DMA_COMPLETE;
       pthread_mutex_unlock (&channel_lock);
@@ -131,15 +153,39 @@ dma_start_with_notify (void (*notify) (void))
   return status;
 }
 
-/* Submit DMA transfer bất đồng bộ: không block CPU, chỉ enqueue và đánh thức worker */
 int
 dma_submit (uint32_t pid, uint64_t source, uint64_t destination,
             uint64_t length)
 {
+  struct dma_span *span;
   int status;
 
   if (length == 0 || length > UINT32_MAX)
     return -EINVAL;
+  span = malloc (sizeof *span);
+  if (span == NULL)
+    return -ENOMEM;
+  *span = (struct dma_span) { source, destination, length };
+  status = dma_submit_spans (pid, span, 1);
+  if (status != 0)
+    free (span);
+  return status;
+}
+
+int
+dma_submit_spans (uint32_t pid, struct dma_span *spans, size_t count)
+{
+  uint64_t length = 0;
+  int status;
+
+  if (spans == NULL || count == 0)
+    return -EINVAL;
+  for (size_t i = 0; i < count; i++)
+    {
+      if (spans[i].length == 0 || spans[i].length > UINT32_MAX - length)
+        return -EINVAL;
+      length += spans[i].length;
+    }
 
   pthread_mutex_lock (&channel_lock);
   if (!started || stopping)
@@ -148,13 +194,15 @@ dma_submit (uint32_t pid, uint64_t source, uint64_t destination,
     status = -EBUSY;
   else
     {
-      status = sysbus_dma_reserve (source, destination, length);
+      status = sysbus_dma_reserve_spans (spans, count);
       if (status == 0)
         {
           request = (struct dma_result) { .pid = pid,
-                                          .source = source,
-                                          .destination = destination,
-                                          .length = length };
+                                         .source = spans[0].source,
+                                         .destination = spans[0].destination,
+                                         .length = length };
+          request_spans = spans;
+          request_count = count;
           state = DMA_QUEUED;
           pthread_cond_signal (&channel_changed);
         }
@@ -219,7 +267,7 @@ void
 dma_record_cpu_instruction (void)
 {
   pthread_mutex_lock (&channel_lock);
-  if (state == DMA_RUNNING && request.interrupts == 0)
+  if (state == DMA_RUNNING && request.interrupts < request_count)
     request.cpu_instructions++;
   pthread_mutex_unlock (&channel_lock);
 }

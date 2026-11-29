@@ -91,14 +91,14 @@ Cấu hình kiểu cũ như `sched_0` bỏ dòng RAM/SWAP và dùng RAM 4 MiB. V
 
 ```
 4 2 1
-4194304 0 0 0 0
+4194304 4096 0 0 0
 0 dma 70
 ```
 
 Giải thích:
 - `time_slice=4`: Mỗi lần CPU dispatch, process được chạy tối đa 4 instruction.
 - `2` CPU threads, `1` process.
-- RAM = 4,194,304 bytes = 4 MiB. Không dùng swap (tất cả = 0).
+- RAM 4 MiB, SWAP0 4 KiB. Demo chạy trong RAM và không thay trang.
 - Process `dma` (file `input/proc/dma`) được nạp tại time slot 0 với priority 70.
 
 **Ví dụ file `input/os_1_singleCPU_mlq_paging`:**
@@ -365,7 +365,7 @@ theo cách tổ chức trình bày trong phụ lục tr. 31. Bản này chọn m
  Kernel Virtual Address Space (0xffff800000000000+):
  ┌─────────────────────────────────────────────────────────────┐
  │ Kernel VMA — CONTIGUOUS ALLOCATION                          │
- │ Dùng cho: DMA buffer (cần vật lý liên tục), kernel data    │
+ │ Dùng cho: buffer kernel, dữ liệu kernel                    │
  │ Cấp phát qua kmalloc → mm64_map_contiguous()               │
  └─────────────────────────────────────────────────────────────┘
 ```
@@ -427,7 +427,11 @@ Trong demo `os_dma`, lệnh `read 1 3 9` đọc vùng user 1 tại offset 3
 sau khi chép dữ liệu từ kernel về user. Trên bản đo WSL2 gắn đầu đo
 lúc liên kết, MMU dịch địa chỉ ảo `0x400002003` sang frame 2, độ dời 3.
 CPU đọc địa chỉ RAM `2 × 4096 + 3 = 0x2003` và thu được byte 129.
-Bản demo trong ZIP in cùng giá trị ở mục 7.3.
+Bản demo in cùng giá trị ở mục 7.3. Để quan sát cặp địa chỉ trong
+bản build có thông tin debug, chạy `os_dma` và đặt breakpoint tại
+`sysbus_cpu_read` với điều kiện `address == 0x2003`. Tham số `address`
+là địa chỉ RAM. Trong frame gọi `access_region`, địa chỉ ảo tương ứng
+là `region->rg_start + offset`.
 
 ### 4.4 User/Kernel Space Separation
 
@@ -508,17 +512,17 @@ tiếp tục thực thi. DMA chạy riêng, sau đó báo CPU bằng sự kiện
 
 1. `dma_memcpy source destination offset size` gọi syscall 18 với PID và
    bốn đối số. Offset giống nhau cho vùng nguồn và đích.
-2. Kernel tra PID, kiểm tra vùng và biên. `mm_dma_map_buffers()` chọn bảng
-   trang user hoặc kernel theo vùng rồi dùng MMU lấy địa chỉ đầu và kiểm
-   tra các frame tiếp theo. Cả hai dải phải đang nằm trong RAM, vật lý
-   liên tục và không chồng lên nhau.
-3. `dma_submit()` giữ hai dải RAM, đặt trạng thái `QUEUED`, đánh thức
-   worker rồi trả về CPU. Descriptor chứa địa chỉ bus RAM 64 bit và
-   chiều dài tính theo byte.
+2. Kernel tra PID và kiểm tra biên của hai vùng. `mm_dma_map_buffers()`
+   dịch từng đoạn đến biên trang gần nhất của nguồn hoặc đích. Hai đoạn
+   được gộp khi địa chỉ vật lý nối tiếp ở cả hai phía. Mỗi đoạn sau khi
+   gộp trở thành một descriptor.
+3. `dma_submit_spans()` giữ các dải RAM của toàn bộ yêu cầu, đặt trạng
+   thái `QUEUED` rồi đánh thức worker. Worker lần lượt chạy từng
+   descriptor, mỗi descriptor chứa hai địa chỉ bus 64 bit và số byte.
 4. Mô hình dùng bus dữ liệu 32 bit. Các hàm DPI lấy và ghi byte theo
    little-endian. Nếu dải kết thúc giữa một từ 32 bit, cầu nối RAM chỉ
-   đọc/ghi số byte còn lại trong dải. Ví dụ copy 3 byte chỉ đổi ba byte
-   đích.
+   đọc/ghi số byte còn lại trong descriptor. Ví dụ copy 3 byte chỉ đổi ba
+   byte đích.
 
 Trong trace WSL2 của lệnh `dma_memcpy 2 3 3 4100`, descriptor của model
 nhận địa chỉ nguồn `0x4003`, địa chỉ đích `0x6003` và kích thước
@@ -536,13 +540,14 @@ CPU → syscall 18 → submit → CPU tiếp tục chạy lệnh độc lập
 ```
 
 `dma_done_callback()` đếm cạnh lên của `ch_done`. Khi model đã kết thúc,
-worker nhả reservation và lưu kết quả rồi gọi hàm thông báo mà OS đăng
-ký. OS gửi `SIGUSR1`. Handler chỉ đặt cờ atomic. Tại ranh giới lệnh, một
+worker cộng số byte của các descriptor. Khi toàn bộ yêu cầu kết thúc,
+worker nhả các dải RAM, lưu kết quả và gọi hàm thông báo một lần. OS gửi `SIGUSR1`. Handler chỉ đặt cờ atomic. Tại ranh giới lệnh, một
 CPU lấy cờ, thu kết quả theo PID và đưa kênh về `IDLE`. Acknowledgement
 này giữ kết quả cũ đến khi được xử lý. Testbench độc lập lấy kết quả
 trực tiếp từ driver.
 
-VCD của `os_dma` cho thấy một cạnh lên `ch_done`. Chân `irq` giữ ở
+Một yêu cầu có nhiều descriptor sẽ có nhiều cạnh lên `ch_done`.
+VCD của `os_dma` cho thấy một cạnh cho descriptor duy nhất của demo. Chân `irq` giữ ở
 0 trong lần chạy này, với `intr_en` bằng 0 trong model đi kèm. CPU
 nhận ngắt mô phỏng qua `SIGUSR1` từ sự kiện `ch_done`.
 
@@ -553,7 +558,7 @@ Khi lệnh cần vùng đang bị DMA giữ, CPU trả tiến trình vào hàng 
 lệnh ở lần được điều phối tiếp theo. `channel_lock` bảo vệ các lần đổi
 trạng thái và kết quả. `memory_lock` bảo vệ thao tác RAM và dải được giữ.
 Worker nhả `channel_lock` trong lúc clock mô hình. Mục 7 ghi số lệnh CPU
-thực tế hoàn thành từ lúc worker chạy đến cạnh `ch_done`.
+thực tế hoàn thành từ lúc worker chạy đến cạnh `ch_done` cuối cùng.
 
 ---
 
@@ -565,8 +570,8 @@ thực tế hoàn thành từ lúc worker chạy đến cạnh `ch_done`.
 |-------|------|------|------|------------------------|
 | `queue_lock` | `src/sched.c` | Static | `pthread_mutex_t` | 140 hàng đợi MLQ `mlq_ready_queue[]`, `running_list`, biến `priority`, `remaining` |
 | `mmvm_lock` | `src/libmem.c` | Global | `pthread_mutex_t` | Bảng phân trang (PGD→PT), danh sách frame (`free_fp_list`, `used_fp_list`), process registry (`krnl->processes`), symbol table (`symrgtbl[]`), DMA buffer mapping |
-| `memory_lock` | `src/sysbus.c` | Static | `pthread_mutex_t` | RAM storage array, dải địa chỉ DMA reserved (`dma_source`, `dma_destination`, `dma_length`), bus error flag |
-| `channel_lock` | `src/dma.c` | Static | `pthread_mutex_t` | DMA descriptor (`request`), trạng thái channel (`state`), cờ `started`/`stopping`/`ready`, condition variable `channel_changed` |
+| `memory_lock` | `src/sysbus.c` | Static | `pthread_mutex_t` | RAM, các dải đang được DMA giữ, chỉ số descriptor hiện tại và lỗi bus |
+| `channel_lock` | `src/dma.c` | Static | `pthread_mutex_t` | Yêu cầu DMA (`request`, `request_spans`, `request_count`), trạng thái channel (`state`), cờ `started`/`stopping`/`ready`, condition variable `channel_changed` |
 | `timer_lock` | `src/timer.c` | Static | `pthread_mutex_t` | Global tick counter (`ticks`), event list, condition variable `changed` |
 
 ### 6.2 Hai trường hợp cần đồng bộ
@@ -584,7 +589,7 @@ DMA ghi lần lượt các từ vào dải đích. Nếu CPU đọc giữa chừ
 
 | Đường thực thi | Thứ tự khi giữ nhiều lock |
 |----------------|---------------------------|
-| `__sys_dma_memcpy()` → `dma_submit()` → `sysbus_dma_reserve()` | `mmvm_lock → channel_lock → memory_lock` |
+| `__sys_dma_memcpy()` → `dma_submit_spans()` → `sysbus_dma_reserve_spans()` | `mmvm_lock → channel_lock → memory_lock` |
 | Worker thu hồi dải RAM | `channel_lock → memory_lock` |
 | CPU truy cập RAM hoặc trả frame | `mmvm_lock → memory_lock` |
 | Kernel kiểm tra PID còn DMA khi dọn tiến trình | `mmvm_lock → channel_lock` |
@@ -620,6 +625,8 @@ Chạy trên Ubuntu 24.04.5 LTS (WSL2), kernel
 | `make os dma` | Tạo được `os` và `dma_testbench` trên Linux. |
 | `./os sched_0` | Các tiến trình kết thúc. Mục 3.6 trình bày Gantt theo log dispatch. |
 | `./os os_sc` | Syscall 440 in đối số nhận được. |
+| Syscall 17 với `SYSMEM_INC_OP` | Tăng giới hạn VMA thêm một trang. Tiến trình cấp vùng và đọc lại byte 42 ở offset 4095. |
+| DMA qua các frame rời | Copy 8191 byte với nguồn hoặc đích phân mảnh. Hai descriptor, một thông báo hoàn tất. Hai byte ngoài dải giữ nguyên. |
 | `DMA_TRACE=dma.vcd ./os os_dma` | Truyền 4100 byte, nhận một sự kiện hoàn tất và ghi được VCD. |
 | `./os os_stress_concurrency` | Tám PID kết thúc. Bốn lượt DMA 4096 byte, mỗi lượt có một callback. |
 
@@ -637,9 +644,9 @@ phối các luồng giữa các lần chạy.
 | `os_1_singleCPU_mlq`, `os_1_singleCPU_mlq_paging` | 1 | `m0s` ghi ở offset 1000 trong vùng 100 byte, báo `-EFAULT`. |
 | `os_0_mlq_paging` | 1 | `p0s` ghi vùng 2 chưa cấp phát, báo `-EFAULT`. |
 | `os_1_mlq_paging` | 1 | Gặp hai lỗi vùng của `m0s` và `p0s`. |
-| `os_2_mlq_paging`, `os_2_singleCPU_mlq_paging` | 1 | `m2s` copy vào vùng kernel 4 trước khi `kmalloc` vùng này, báo `-EFAULT`. |
+| `os_2_mlq_paging`, `os_2_singleCPU_mlq_paging` | 1 | `m2s` copy vào vùng kernel 4 trước `kmalloc`. `m0s` ghi ngoài vùng. Cả hai báo `-EFAULT`. |
 | `os_1_mlq_paging_small_1K` | 1 | File cấp 2048 byte RAM. Không đủ một frame 4096 byte, báo `-ENOMEM`. |
-| `os_1_mlq_paging_small_4K` | 1 | Chỉ một frame, có tiến trình hết frame và `p0s` vẫn có lỗi vùng. |
+| `os_1_mlq_paging_small_4K` | 1 | RAM chỉ đủ một frame. Tiến trình thiếu frame báo `-ENOMEM`. Tiến trình cấp phát được vẫn có thể báo `-EFAULT` tại lệnh dùng sai vùng. |
 | `os_syscall` | 1 | `sc2` gặp `-ENOMEM` ở lệnh `alloc` vì RAM 2048 byte. Lệnh sau đó hỏi syscall 101, số không có đặc tả trong đề và không có trong bảng hiện tại. |
 
 Các input và output mẫu giữ nguyên từ ZIP. Kết quả có thể khác trace

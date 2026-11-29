@@ -1,6 +1,11 @@
 /*
  * Copyright (C) 2026 pdnguyen of HCMC University of Technology VNU-HCM
- * Caitoa release. Educational use for course CO2018; see LICENSE.
+ */
+
+/* Caitoa release
+ * Source Code License Grant: The authors hereby grant to Licensee
+ * personal permission to use and modify the Licensed Source Code
+ * for the sole purpose of studying while attending the course CO2018.
  */
 
 #include "libmem.h"
@@ -27,6 +32,9 @@ __sys_memmap (struct krnl_t *kernel, uint32_t pid, struct sc_regs *regs)
   else
     switch (regs->a1)
       {
+      case SYSMEM_INC_OP:
+        status = inc_vma_limit (caller, (int) regs->a2, regs->a3);
+        break;
       case SYSMEM_ALLOC_OP:
         /* Phân loại vùng nhớ MacOS-style theo kích thước đối tượng:
          * Small (<=1024B): VMA 0, Medium (<=4096B): VMA 1, Large (>4096B):

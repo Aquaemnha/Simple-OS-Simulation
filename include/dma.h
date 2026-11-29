@@ -1,17 +1,30 @@
 /*
  * Copyright (C) 2026 pdnguyen of HCMC University of Technology VNU-HCM
- * demacOprx release. Educational use for course CO2018; see LICENSE.
+ *
+ * demacOprx release
+ * Source Code License Grant: The authors hereby grant to Licensee
+ * personal permission to use and modify the Licensed Source Code
+ * for the sole purpose of studying while attending the course CO2018.
  */
 
 #ifndef DMA_H
 #define DMA_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C"
 {
 #endif
+
+  /* One physically contiguous descriptor for the supplied engine. */
+  struct dma_span
+  {
+    uint64_t source;
+    uint64_t destination;
+    uint64_t length;
+  };
 
   struct dma_result
   {
@@ -37,6 +50,9 @@ extern "C"
      bytes and must be between 1 and UINT32_MAX. */
   int dma_submit (uint32_t pid, uint64_t source, uint64_t destination,
                   uint64_t length);
+  /* Accept an array of disjoint bus spans from the MM. On success the
+     worker owns the array until completion. On error the caller owns it. */
+  int dma_submit_spans (uint32_t pid, struct dma_span *spans, size_t count);
   int dma_pid_busy (uint32_t pid);
   int dma_is_busy (void);
   void dma_record_cpu_instruction (void);

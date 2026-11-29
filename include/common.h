@@ -121,6 +121,8 @@ struct pcb_t
   struct pcb_t *next_process;      /* Kernel PID registry, under mmvm_lock. */
 };
 
+struct dma_span;
+
 /* Kernel structure */
 struct krnl_t
 {
@@ -139,14 +141,12 @@ struct krnl_t
   uint32_t active_mswp_id;
   struct kcache_pool_struct *kcpooltbl;
 
-  /* MM supplies this adapter after PID lookup and page-table translation.
-     Called with mmvm_lock held. Validate region ownership, bounds, access
-     permissions and physically contiguous, resident RAM spans. Never return
-     a host pointer or treat a user virtual address as a bus address. */
+  /* Called with mmvm_lock held. Translate the caller's regions into
+     resident RAM spans. On success the caller owns the allocated array. */
   int (*dma_map_buffers) (struct krnl_t *krnl, uint32_t pid,
                           uint32_t source_region, uint32_t destination_region,
                           uint64_t offset, uint64_t length,
-                          uint64_t *source_bus, uint64_t *destination_bus);
+                          struct dma_span **spans, size_t *count);
 
 #ifdef MM64
   addr_t *krnl_pgd;

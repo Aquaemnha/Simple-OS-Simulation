@@ -1,6 +1,10 @@
 /*
  * Copyright (C) 2026 pdnguyen of HCMC University of Technology VNU-HCM
- * demacOprx release. Educational use for course CO2018; see LICENSE.
+ *
+ * demacOprx release
+ * Source Code License Grant: The authors hereby grant to Licensee
+ * personal permission to use and modify the Licensed Source Code
+ * for the sole purpose of studying while attending the course CO2018.
  */
 
 #include "libmem.h"
@@ -312,54 +316,75 @@ mm_copy_regions (struct pcb_t *caller, uint32_t source, uint32_t destination,
   return 0;
 }
 
-static int
-translate_span (struct pcb_t *caller, struct vm_rg_struct *region,
-                addr_t offset, addr_t length, uint64_t *bus)
-{
-  struct mm_struct *mm = region->mode_bit ? caller->mm : caller->krnl->mm;
-  addr_t address = region->rg_start + offset, consumed = 0;
-
-  while (consumed < length)
-    {
-      addr_t physical, step = PAGING64_PAGESZ - ((address + consumed) & 4095);
-      int status = mm64_translate (mm, caller->krnl->mram, address + consumed,
-                                   &physical);
-
-      if (status != 0)
-        return status;
-      if (consumed == 0)
-        *bus = physical;
-      else if (physical != *bus + consumed)
-        return -ENOTSUP; /* This engine has one linear descriptor. */
-      if ((step < length - consumed ? step : length - consumed)
-          > (addr_t) caller->krnl->mram->maxsz - physical)
-        return -EFAULT;
-      consumed += step < length - consumed ? step : length - consumed;
-    }
-  return 0;
-}
-
 int
 mm_dma_map_buffers (struct krnl_t *kernel, uint32_t pid, uint32_t source,
                     uint32_t destination, uint64_t offset, uint64_t length,
-                    uint64_t *source_bus, uint64_t *destination_bus)
+                    struct dma_span **spans, size_t *count)
 {
   struct pcb_t *caller = mm_find_process (kernel, pid);
   struct vm_rg_struct *src, *dst;
+  struct mm_struct *src_mm, *dst_mm;
+  struct dma_span *mapped;
+  addr_t src_address, dst_address;
+  size_t used = 0;
   int status;
 
-  if (source_bus == NULL || destination_bus == NULL || length == 0)
+  if (spans == NULL || count == NULL || length == 0 || length > UINT32_MAX)
     return -EINVAL;
   if (caller == NULL)
     return -ESRCH;
   status = mm_region_span (caller, source, offset, length, &src);
   if (status == 0)
     status = mm_region_span (caller, destination, offset, length, &dst);
-  if (status == 0)
-    status = translate_span (caller, src, offset, length, source_bus);
-  if (status == 0)
-    status = translate_span (caller, dst, offset, length, destination_bus);
-  return status;
+  if (status != 0)
+    return status;
+
+  if (source == destination)
+    return -EINVAL;
+
+  /* A new descriptor can start at a page boundary on either side. */
+  mapped = calloc (2 * (length / PAGING64_PAGESZ + 1) + 1, sizeof *mapped);
+  if (mapped == NULL)
+    return -ENOMEM;
+  src_mm = src->mode_bit ? caller->mm : kernel->mm;
+  dst_mm = dst->mode_bit ? caller->mm : kernel->mm;
+  src_address = src->rg_start + offset;
+  dst_address = dst->rg_start + offset;
+
+  while (length != 0)
+    {
+      addr_t src_bus, dst_bus;
+      addr_t step = PAGING64_PAGESZ - src_address % PAGING64_PAGESZ;
+      addr_t dst_step = PAGING64_PAGESZ - dst_address % PAGING64_PAGESZ;
+
+      if (step > dst_step)
+        step = dst_step;
+      if (step > length)
+        step = length;
+      status = mm64_translate (src_mm, kernel->mram, src_address, &src_bus);
+      if (status == 0)
+        status = mm64_translate (dst_mm, kernel->mram, dst_address, &dst_bus);
+      if (status != 0)
+        {
+          free (mapped);
+          return status;
+        }
+
+      /* Keep one descriptor when both sides continue in physical RAM. */
+      if (used != 0
+          && mapped[used - 1].source + mapped[used - 1].length == src_bus
+          && mapped[used - 1].destination + mapped[used - 1].length == dst_bus)
+        mapped[used - 1].length += step;
+      else
+        mapped[used++] = (struct dma_span) { src_bus, dst_bus, step };
+
+      src_address += step;
+      dst_address += step;
+      length -= step;
+    }
+  *spans = mapped;
+  *count = used;
+  return 0;
 }
 
 int

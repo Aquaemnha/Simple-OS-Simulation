@@ -1,6 +1,10 @@
 /*
  * Copyright (C) 2026 pdnguyen of HCMC University of Technology VNU-HCM
- * demacOprx release. Educational use for course CO2018; see LICENSE.
+ *
+ * demacOprx release
+ * Source Code License Grant: The authors hereby grant to Licensee
+ * personal permission to use and modify the Licensed Source Code
+ * for the sole purpose of studying while attending the course CO2018.
  */
 
 #ifndef SYSTEM_BUS_H
@@ -13,6 +17,7 @@
 extern "C" {
 #endif
 
+struct dma_span;
 struct memphy_struct;
 typedef int memory_bank_t;
 #define MEMORY_BANK_INVALID (-1)
@@ -40,6 +45,10 @@ int sysbus_range_pinned (struct memphy_struct *ram, uint64_t address,
 /* Internal channel reservation. Lock order: DMA state, then bus memory. */
 int sysbus_dma_reserve (uint64_t source, uint64_t destination,
                        uint64_t length);
+/* Borrow the MM's disjoint spans until release. Only the worker selects
+   which descriptor may access the bus. The CPU sees all spans as pinned. */
+int sysbus_dma_reserve_spans (const struct dma_span *spans, size_t count);
+void sysbus_dma_select_span (size_t index);
 void sysbus_dma_release (void);
 int sysbus_dma_error (void);
 

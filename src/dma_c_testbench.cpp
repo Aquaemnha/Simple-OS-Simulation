@@ -1,6 +1,11 @@
 /*
  * Copyright (C) 2026 pdnguyen of HCMC University of Technology VNU-HCM
- * demacOprx release. Educational use for course CO2018; see LICENSE.
+ *
+ * demacOprx release
+ * Source Code License Grant: The authors hereby grant to Licensee
+ * personal permission to use and modify the Licensed Source Code
+ * for the sole purpose of studying while attending the course CO2018.
+ *
  * Standalone driver. Test patterns belong here, not in the DMA service.
  */
 

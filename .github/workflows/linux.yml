@@ -2,7 +2,7 @@ name: Linux tests
 
 on:
   push:
-    branches: [feature/dma-coprocessor, Aqua_sync]
+    branches: [feature/dma-coprocessor, Aqua_sync, Aqua_sync2]
   pull_request:
   workflow_dispatch:
 

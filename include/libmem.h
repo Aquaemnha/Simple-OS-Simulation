@@ -30,7 +30,7 @@ struct pcb_t *mm_find_process (struct krnl_t *, uint32_t);
 int mm_register_process (struct pcb_t *);
 int mm_unregister_process (struct pcb_t *);
 int mm_dma_map_buffers (struct krnl_t *, uint32_t, uint32_t, uint32_t,
-                        uint64_t, uint64_t, uint64_t *, uint64_t *);
+                        uint64_t, uint64_t, struct dma_span **, size_t *);
 int mm_region_span (struct pcb_t *, uint32_t, addr_t, addr_t,
                     struct vm_rg_struct **);
 int mm_copy_regions (struct pcb_t *, uint32_t, uint32_t, addr_t, addr_t, int);

@@ -39,6 +39,8 @@ main (void)
     .maxsz = (int) ((PAGING_PTE_FPN_MASK + 1) * PAGING64_PAGESZ)
   };
   struct dma_result result;
+  struct dma_span *spans;
+  size_t span_count;
   struct sc_regs regs = { .a1 = 1, .a2 = 2, .a4 = 4 };
   struct inst_t *instructions = calloc (65537, sizeof *instructions);
   struct code_seg_t code = { .text = instructions, .size = 65537 };
@@ -141,12 +143,20 @@ main (void)
   assert (libmem_dma_memcpy (&process, 1, 2, COPY_SIZE - 1, 4) == -EFAULT);
   assert (libmem_dma_memcpy (&other, 1, 2, 0, 4) == -EFAULT);
 
-  /* Do not linearize scattered, swapped or unmapped pages as if they were RAM.
-   */
+  /* Separate a scattered frame, and keep it pinned before its DMA turn. */
   page = (mm.symrgtbl[1].rg_start >> 12) + 1;
   saved = pte_get_entry (&mm, page, &process);
   assert (pte_set_fpn (&mm, page, 900, &process) == 0);
-  assert (libmem_dma_memcpy (&process, 1, 2, 0, 8192) == -ENOTSUP);
+  assert (mm_dma_map_buffers (&kernel, process.pid, 1, 2, 0, 8192, &spans,
+                              &span_count)
+          == 0);
+  assert (span_count == 2 && spans[1].source == 900 * PAGING64_PAGESZ);
+  assert (sysbus_dma_reserve_spans (spans, span_count) == 0);
+  assert (libwrite (&process, 7, 1, 4096) == -EBUSY);
+  assert (libread (&process, 2, 4096, &value) == -EBUSY);
+  assert (sysbus_range_pinned (&ram, spans[1].source, 4096));
+  sysbus_dma_release ();
+  free (spans);
   assert (pte_set_entry (&mm, page, PAGING_PTE_SWAPPED_MASK, &process) == 0);
   assert (libmem_dma_memcpy (&process, 1, 2, 0, 8192) == -EFAULT);
   assert (pte_set_entry (&mm, page, 0, &process) == 0);
@@ -154,9 +164,13 @@ main (void)
   assert (pte_set_entry (&mm, page, saved, &process) == 0);
   assert (!dma_is_busy ());
 
-  assert (
-      mm_dma_map_buffers (&kernel, process.pid, 1, 2, 0, COPY_SIZE, &src, &dst)
-      == 0);
+  assert (mm_dma_map_buffers (&kernel, process.pid, 1, 2, 0, COPY_SIZE, &spans,
+                              &span_count)
+          == 0);
+  assert (span_count == 1 && spans[0].length == COPY_SIZE);
+  src = spans[0].source;
+  dst = spans[0].destination;
+  free (spans);
   assert (src != process.regs[1] && dst != process.regs[2]);
   for (addr_t i = 0; i < COPY_SIZE; i++)
     assert (libwrite (&process, (BYTE) (i * 37 + 0x81), 1, i) == 0);
