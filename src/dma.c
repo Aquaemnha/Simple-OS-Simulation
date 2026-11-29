@@ -5,6 +5,9 @@
 #include "sysbus.h"
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
 
 enum channel_state
 {
@@ -29,10 +32,14 @@ static int init_status;
 static void *
 dma_worker (void *unused)
 {
+  sigset_t signal_set;
   int status;
 
   (void) unused;
-  status = rtl_dma_init_simulation ();
+  sigemptyset (&signal_set);
+  sigaddset (&signal_set, SIGUSR1);
+  status = pthread_sigmask (SIG_BLOCK, &signal_set, NULL);
+  status = status == 0 ? rtl_dma_init_simulation () : -status;
   pthread_mutex_lock (&channel_lock);
   init_status = status;
   ready = 1;
@@ -73,6 +80,10 @@ dma_worker (void *unused)
       sysbus_dma_release ();
       request = current;
       state = DMA_COMPLETE;
+      pthread_mutex_unlock (&channel_lock);
+      if (kill (getpid (), SIGUSR1) != 0)
+        fprintf (stderr, "Cannot notify DMA completion: %d\n", errno);
+      pthread_mutex_lock (&channel_lock);
     }
 
   pthread_mutex_unlock (&channel_lock);

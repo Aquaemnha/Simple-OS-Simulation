@@ -83,6 +83,8 @@ extern "C" int
 dpi_rtl_dma_copy (uint64_t source, uint64_t destination, uint64_t length)
 {
   int status;
+  int irq_asserted = 0;
+  int previous_irq;
   uint64_t half_cycles = 0;
   uint64_t limit;
 
@@ -107,6 +109,7 @@ dpi_rtl_dma_copy (uint64_t source, uint64_t destination, uint64_t length)
   top->desc_data_3 = 0;
   top->desc_valid = 1;
   top->ch_enable = 1;
+  previous_irq = top->irq;
 
   /* The model needs read/write handshakes for every word. Scale the timeout
      with the transfer rather than truncating large copies at 100000 ticks. */
@@ -115,15 +118,19 @@ dpi_rtl_dma_copy (uint64_t source, uint64_t destination, uint64_t length)
          && half_cycles < limit)
     {
       tick ();
+      if (top->irq && !previous_irq)
+        irq_asserted = 1;
+      previous_irq = top->irq;
+      if (!irq_asserted && top->ch_done)
+        irq_asserted = 1;
       half_cycles++;
     }
-  status = top->ch_done ? 0 : -ETIMEDOUT;
+  status = top->ch_done && irq_asserted ? 0 : -ETIMEDOUT;
   if (top->ch_error || context->gotFinish ())
     status = -EIO;
   if (status == 0)
     {
-      /* The supplied ch_done edge detector calls DPI on the next rising edge.
-         Its irq pin is disabled by intr_en=0 in the generated model. */
+      /* Complete the model's ch_done edge callback before returning. */
       tick ();
       tick ();
     }

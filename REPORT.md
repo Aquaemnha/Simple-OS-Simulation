@@ -104,7 +104,7 @@ flowchart TD
 
 **Bước 3 – Thực thi process (`cpu_routine()`):**
 1. Vòng lặp chính:
-   - Gọi `handle_dma_interrupt()` kiểm tra DMA hoàn tất.
+   - Nếu `atomic_exchange(&dma_irq_pending, 0)` báo có `SIGUSR1`, gọi `handle_dma_interrupt()` ở ranh giới instruction (bottom half).
    - Nếu process đã thực thi hết code → `release_process()` (giải phóng bộ nhớ, page table).
    - Nếu hết time slice → `requeue_process()` (đưa lại vào MLQ).
    - Nếu không có process → `get_proc()` lấy process mới.
@@ -681,6 +681,9 @@ flowchart TD
         WORKER["dma_worker() thread\nVòng lặp:\n1. Wait(state==QUEUED)\n2. state = RUNNING\n3. Unlock channel_lock\n4. dpi_rtl_dma_copy(src,dst,len)\n5. Lock channel_lock\n6. state = COMPLETE"]
         
         CALLBACK["dma_done_callback()\nGọi từ Verilator khi ch_done=1\nrequest.interrupts++"]
+        SIGNAL["Worker: state=COMPLETE\nunlock channel_lock\nkill(getpid(), SIGUSR1)"]
+        TOP["POSIX signal handler\natomic_store(pending, 1)"]
+        BOTTOM["CPU bottom half\nranh giới instruction\nhandle_dma_interrupt()"]
     end
     
     subgraph VERILATOR["Verilator RTL (dpi_rtl.cpp)"]
@@ -698,8 +701,13 @@ flowchart TD
     WORKER --> RTL
     RTL --> RAM_ACCESS
     RTL --> CALLBACK
-    WORKER --> |"state=COMPLETE"| POLL["CPU poll tại mỗi time slot:\nhandle_dma_interrupt()\n→ dma_take_completion()"]
+    WORKER --> SIGNAL
+    SIGNAL --> TOP
+    TOP --> BOTTOM
+    BOTTOM --> TAKE["dma_take_completion()"]
 ```
+
+Handler của `SIGUSR1` chỉ đặt cờ atomic: không gọi mutex, `printf` hay cấp phát bộ nhớ. Đây là các thao tác an toàn tối thiểu trong signal handler; tránh gọi `channel_lock` từ handler cũng ngăn deadlock nếu signal ngắt CPU khi đang giữ lock.
 
 ### 5.3 State Machine của DMA Channel
 
@@ -770,8 +778,12 @@ sequenceDiagram
     WRK->>WRK: Lock channel_lock
     WRK->>BUS: sysbus_dma_release() — bỏ reservation
     WRK->>WRK: state = COMPLETE
+    WRK->>WRK: Unlock channel_lock
+    WRK->>OS: kill(getpid(), SIGUSR1)
+    OS->>OS: Signal handler đặt dma_irq_pending=1
 
-    Note over CPU: Tại ranh giới instruction
+    Note over CPU: Bottom half tại ranh giới instruction
+    CPU->>CPU: atomic_exchange(&dma_irq_pending, 0)
     CPU->>CPU: handle_dma_interrupt()
     CPU->>DMA: dma_take_completion(&result)
     DMA-->>CPU: result: status=0, bytes=4100,<br/>interrupts=1, cpu_instructions=3
@@ -952,17 +964,20 @@ Với memory_lock + overlaps():
   → CPU retry ở slot sau (put_proc → requeue).
 ```
 
-**RC4: DMA callback tăng interrupts trong khi CPU poll kết quả**
+**RC4: DMA callback cập nhật trạng thái trước khi gửi SIGUSR1**
 
 ```
 Nếu KHÔNG có channel_lock:
   Worker: request.interrupts++ (đang ghi)
-  CPU:    dma_take_completion() → đọc request → dữ liệu torn read ← BUG!
+  CPU:    bottom half gọi dma_take_completion() → đọc request → dữ liệu torn read ← BUG!
 
 Với channel_lock:
   Worker: lock → interrupts++ → unlock
-  CPU:    lock → state==COMPLETE? → đọc result → state=IDLE → unlock  ← ĐÚNG
+  Worker: cập nhật request + state=COMPLETE → unlock → gửi SIGUSR1
+  CPU:    handler chỉ đặt cờ; bottom half lock → đọc result → state=IDLE → unlock  ← ĐÚNG
 ```
+
+Signal handler chỉ dùng atomic store; không gọi `channel_lock`, tránh deadlock nếu signal ngắt một CPU thread đang giữ lock.
 
 **RC5: Free frame đang bị DMA dùng**
 
@@ -1317,9 +1332,12 @@ Theo kiến trúc dual-space (user/kernel separation) trong code comment `libstd
 1. CPU gọi `dma_submit()` → enqueue request → **return ngay** (không block).
 2. DMA worker thread nhận request → chạy Verilator RTL simulation → truy cập RAM qua system bus.
 3. CPU **tiếp tục thực thi** instruction khác. Đo được **65,496 instruction** song song.
-4. Khi DMA xong → Verilator gọi `dma_done_callback()` → `request.interrupts++`.
-5. Worker thread đánh dấu `state = COMPLETE`.
-6. CPU kiểm tra kết quả tại ranh giới instruction qua `handle_dma_interrupt()` → `dma_take_completion()`.
+4. Wrapper nhận cạnh lên `irq` (dùng `ch_done` làm fallback); callback DPI trên cạnh `ch_done` vẫn ghi nhận `request.interrupts`.
+5. Worker đánh dấu `state = COMPLETE`, nhả `channel_lock`, rồi gửi `SIGUSR1`.
+6. POSIX signal handler (top half) chỉ đặt `dma_irq_pending` bằng atomic store.
+7. CPU xử lý cờ ở ranh giới instruction (bottom half): `atomic_exchange()` rồi gọi `handle_dma_interrupt()` → `dma_take_completion()`.
+
+Signal handler chỉ đặt cờ để tuân thủ async-signal-safety; không lấy `channel_lock` vì signal có thể ngắt CPU thread khi thread đó đang giữ lock, gây deadlock.
 
 **Không dùng** `sem_wait()`, `pthread_join()`, hay bất kỳ blocking primitive nào để chờ DMA. Chỉ dùng `channel_lock` để bảo vệ state machine, không để block CPU.
 
@@ -1333,7 +1351,7 @@ Bài tập lớn đã triển khai thành công Simple OS Simulation với đầ
 
 **2. Memory Management MM64:** 5-level paging 64-bit (PGD→P4D→PUD→PMD→PT), page 4 KiB, 16-bit FPN (tối đa 256 MiB RAM). MacOS-style segregated VMA: Small (≤1024B), Medium (≤4096B), Large (>4096B). User/kernel separation qua PGD[511] shared. Lazy allocation + auto-pruning. Contiguous allocation cho DMA kernel buffer.
 
-**3. DMA Co-processor bất đồng bộ:** Verilator RTL model, non-blocking `dma_submit()`, worker thread độc lập, interrupt-driven completion qua `dma_done_callback()`. Chứng minh CPU thực thi **65,496 instruction** song song với DMA – hoàn toàn không block. Phù hợp Figure 8 (Interrupt-driven I/O) của đề bài.
+**3. DMA Co-processor bất đồng bộ:** Verilator RTL model, non-blocking `dma_submit()`, worker thread độc lập; khi `irq`/`ch_done` báo hoàn tất, worker gửi `SIGUSR1`, signal handler đặt cờ và CPU xử lý ở ranh giới instruction. CPU thực thi **65,496 instruction** song song với DMA, không bị block chờ transfer.
 
 **4. Synchronization:** 5 mutex bảo vệ 5 nhóm tài nguyên dùng chung. Lock ordering nhất quán (queue → mm → bus → channel) chống deadlock. Bus arbitration phát hiện xung đột DMA/CPU qua `overlaps()` → trả `-EBUSY` thay vì data corruption. Timer barrier đồng bộ tất cả thread theo time slot.
 

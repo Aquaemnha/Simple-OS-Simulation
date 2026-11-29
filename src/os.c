@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,15 @@ static unsigned int time_slice, cpu_count, process_count;
 static addr_t ram_size, swap_sizes[PAGING_MAX_MMSWP];
 static atomic_int loader_done;
 static atomic_int failed;
+static atomic_int dma_irq_pending;
 static struct krnl_t os;
+
+static void
+dma_irq_handler (int signal_number)
+{
+  (void) signal_number;
+  atomic_store (&dma_irq_pending, 1);
+}
 
 struct launch
 {
@@ -183,12 +192,26 @@ cpu_routine (void *argument)
   struct cpu_args *args = argument;
   struct pcb_t *process = NULL;
   unsigned int remaining = 0;
+  sigset_t signal_set;
+  int signal_status;
 
+  sigemptyset (&signal_set);
+  sigaddset (&signal_set, SIGUSR1);
+  signal_status = pthread_sigmask (SIG_UNBLOCK, &signal_set, NULL);
+  if (signal_status != 0)
+    {
+      fprintf (stderr, "CPU %u cannot unblock SIGUSR1: %d\n", args->id,
+               signal_status);
+      atomic_store (&failed, 1);
+      detach_event (args->timer);
+      return NULL;
+    }
   for (;;)
     {
       int status = 0;
 
-      handle_dma_interrupt ();
+      if (atomic_exchange (&dma_irq_pending, 0))
+        handle_dma_interrupt ();
       if (process != NULL && process->pc == process->code->size)
         {
           if (dma_pid_busy (process->pid))
@@ -358,12 +381,34 @@ main (int argc, char **argv)
   pthread_t *cpus = NULL, loader;
   struct timer_id_t *loader_event = NULL;
   struct cpu_args fallback = { 0 };
+  sigset_t dma_signal_set;
+  struct sigaction dma_action;
   unsigned int started_cpus = 0;
   int status, loader_started = 0;
 
   if (argc != 2)
     {
       fprintf (stderr, "Usage: os [configuration in input/]\n");
+      return 1;
+    }
+  if (sigemptyset (&dma_signal_set) != 0
+      || sigaddset (&dma_signal_set, SIGUSR1) != 0)
+    {
+      perror ("Cannot configure SIGUSR1");
+      return 1;
+    }
+  status = pthread_sigmask (SIG_BLOCK, &dma_signal_set, NULL);
+  if (status != 0)
+    {
+      fprintf (stderr, "Cannot block SIGUSR1: %d\n", status);
+      return 1;
+    }
+  memset (&dma_action, 0, sizeof dma_action);
+  dma_action.sa_handler = dma_irq_handler;
+  if (sigemptyset (&dma_action.sa_mask) != 0
+      || sigaction (SIGUSR1, &dma_action, NULL) != 0)
+    {
+      perror ("Cannot install SIGUSR1 handler");
       return 1;
     }
   status = read_config (argv[1]);

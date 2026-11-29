@@ -14,7 +14,7 @@ Thay vì sử dụng thiết kế phân vùng phẳng Linux-style cũ, hệ th�
 Tuân thủ nghiêm ngặt mô hình tương tác I/O chuẩn:
 - **Non-blocking Dispatch**: Lệnh `dma_submit` chỉ nạp yêu cầu (PID, source, destination, length), dành trước bus RAM và báo hiệu cho DMA worker thread chạy ngầm, ngay lập tức trả về cho CPU tiếp tục thực thi các chỉ lệnh tiếp theo mà **không block CPU**.
 - **CPU Độc Lập Thực Thi**: Trong thời gian DMA đang thực hiện truyền dữ liệu, các CPU vẫn tiếp tục fetch và run hàng nghìn lệnh của các process khác (được xác thực thông qua biến đếm `cpu_instructions` trong kết quả test).
-- **Interrupt Handling**: Khi phần cứng DMA hoàn tất, hàm callback `dma_done_callback()` phát tín hiệu ngắt. Tại ranh giới giữa các time slot/chỉ lệnh, CPU gọi `handle_dma_interrupt()` để xử lý sự kiện ngắt và giải phóng tài nguyên. Hệ thống không sử dụng bất kỳ cơ chế "cheat" đồng bộ nào làm treo CPU.
+- **Interrupt Handling**: Khi model báo `irq` hoặc `ch_done`, DMA worker hoàn tất trạng thái rồi gửi `SIGUSR1`. Signal handler chỉ đặt cờ nguyên tử (top half); CPU xử lý completion ở ranh giới giữa các chỉ lệnh (bottom half). Handler không khóa mutex hay in log để an toàn trong ngữ cảnh signal và tránh deadlock với `channel_lock`. DMA vẫn chạy bất đồng bộ, không có synchronization chặn CPU chờ transfer.
 
 ## Cơ Chế Đồng Bộ & Phòng Ngừa Race Condition (Multi-CPU Synchronization)
 Toàn bộ các tài nguyên dùng chung trong hệ thống được bảo vệ bằng các khóa độc lập:
@@ -90,9 +90,11 @@ and 4103 stay zero. Completion reports status 0, 4100 bytes and one callback.
 
 CPU instructions during DMA are counted from worker execution until the
 model's `ch_done` callback. This count varies with host thread scheduling;
-it is not a speedup measurement. The CPU handles the retained completion
-between instructions. The supplied model disables its physical `irq` pin;
-notification uses its existing DPI callback.
+it is not a speedup measurement. The wrapper detects a rising `irq`, or uses
+`ch_done` as a fallback because the supplied model keeps its internal
+`intr_en` disabled. The worker then sends `SIGUSR1`; its handler only sets an
+atomic pending flag, and the CPU handles the retained completion between
+instructions.
 
 ## Current limits
 

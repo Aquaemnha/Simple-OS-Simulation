@@ -40,7 +40,7 @@ extern "C"
   int dma_is_busy (void);
   void dma_record_cpu_instruction (void);
 
-  /* CPU interrupt handling: 1 = consumed, 0 = no interrupt, negative = error.
+  /* Bottom-half completion handling: 1 = consumed, 0 = none, negative = error.
      Consuming the result acknowledges it and makes the channel available. */
   int dma_take_completion (struct dma_result *result);
 
