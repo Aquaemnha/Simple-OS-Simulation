@@ -513,6 +513,12 @@ tiếp tục thực thi. DMA chạy riêng, sau đó báo CPU bằng sự kiện
    đọc/ghi số byte còn lại trong dải. Ví dụ copy 3 byte chỉ đổi ba byte
    đích.
 
+Trong trace WSL2 của lệnh `dma_memcpy 2 3 3 4100`, descriptor của model
+nhận địa chỉ nguồn `0x4003`, địa chỉ đích `0x6003` và kích thước
+4100 byte. Trên bus, lần đọc đầu dùng `0x4003` và lần ghi đầu dùng
+`0x6003`. Đây là hai địa chỉ RAM sau khi MMU dịch địa chỉ vùng cùng
+offset 3. Khi `ch_done` bật, bộ đếm của model báo đã truyền 4100 byte.
+
 ### 5.3 Hoàn tất và xử lý ngắt
 
 ```text
@@ -529,8 +535,8 @@ CPU lấy cờ, thu kết quả theo PID và đưa kênh về `IDLE`. Acknowledg
 này giữ kết quả cũ đến khi được xử lý. Testbench độc lập lấy kết quả
 trực tiếp từ driver.
 
-VCD của `os_dma` cho thấy một cạnh lên `ch_done`. Chân `irq` luôn bằng
-0 trong descriptor của model đi kèm vì `intr_en` được đặt bằng 0. CPU
+VCD của `os_dma` cho thấy một cạnh lên `ch_done`. Chân `irq` giữ ở
+0 trong lần chạy này, với `intr_en` bằng 0 trong model đi kèm. CPU
 nhận ngắt mô phỏng qua `SIGUSR1` từ sự kiện `ch_done`.
 
 ### 5.4 Hai nhánh chạy đồng thời
